@@ -85,7 +85,7 @@ from adam.jax import KinDynComputations
 import icub_models
 import numpy as np
 import jax.numpy as jnp
-from jax import jit, vmap
+from jax import jit
 
 # if you want to icub-models https://github.com/robotology/icub-models to retrieve the urdf
 model_path = icub_models.get_model_file("iCubGazeboV2_5")

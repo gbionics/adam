@@ -4,7 +4,7 @@ import warnings
 
 import jax.numpy as jnp
 import numpy as np
-from jax import grad, jit, vmap
+from jax import grad, jit
 
 from adam.core.constants import Representations
 from adam.core.rbd_algorithms import RBDAlgorithms

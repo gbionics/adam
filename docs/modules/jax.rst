@@ -9,7 +9,7 @@ This module provides the Jax implementation of the Rigid Body Dynamics algorithm
 
 .. tip::
 
-   The functions in this module natively support batching via broadcasting, or can be explicitly vectorized with ``jax.vmap`` for advanced patterns.
+   The functions in this module natively support batching via broadcasting.
 
 .. note::
 
