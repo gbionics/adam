@@ -215,7 +215,7 @@ class NumpyBackend(Backend):
     def _kin_dyn(self, model_path, joints):
         from adam.numpy import KinDynComputations
 
-        return KinDynComputations(model_path, joints)
+        return KinDynComputations(model_path, joints, dtype=np.dtype(self.args.dtype))
 
     def benchmark(self, op, arrays, grad):
         fn = OPS[op](self.kd, self.args.frame)
@@ -358,15 +358,23 @@ def cpu_name() -> str:
     return platform.processor()
 
 
-def environment_info() -> dict:
+def git_commit(path: Path) -> str | None:
     try:
-        commit = subprocess.check_output(
-            ["git", "rev-parse", "HEAD"], cwd=REPO_ROOT, text=True
+        return subprocess.check_output(
+            ["git", "rev-parse", "HEAD"], cwd=path, text=True
         ).strip()
     except (OSError, subprocess.CalledProcessError):
-        commit = "unknown"
+        return None
+
+
+def environment_info() -> dict:
+    import adam
+
+    library_path = Path(adam.__file__).resolve()
     return {
-        "commit": commit,
+        "benchmark_commit": git_commit(REPO_ROOT),
+        "library_commit": git_commit(library_path.parent),
+        "library_path": str(library_path),
         "python": sys.version.split()[0],
         "numpy": np.__version__,
         "os": platform.platform(),

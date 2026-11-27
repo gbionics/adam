@@ -53,5 +53,7 @@ headers; if the system Python lacks them, create the venv with
   states/second. `--memory` adds allocation volume (PyTorch CPU: sum of positive
   `self_cpu_memory_usage` from the profiler, an upper-bound proxy; CUDA: peak allocation
   above baseline; JAX: XLA `temp_size_in_bytes`).
+- JSON environment metadata records the benchmark revision and the imported library's
+  source path and Git revision (null when the library source is outside a Git checkout).
 - No timing thresholds belong in CI; compare runs only on identical hardware and thread
   settings (e.g. `OMP_NUM_THREADS=1`).

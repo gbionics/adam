@@ -1036,9 +1036,8 @@ class RBDAlgorithms:
             if Si is not None:
                 Si_T = math.swapaxes(Si, -2, -1)
                 U_i = math.mtimes(IA[idx], Si)
-                # Joints are one-DoF, so d = S^T U is 1x1: use a reciprocal, not an inverse.
-                d = math.mtimes(Si_T, U_i)[..., 0, 0]
-                inv_d = math.ones_like(d) / d
+                d = math.mtimes(Si_T, U_i)
+                inv_d = math.inv(d)
                 joint_idx = joint_indices[idx]
                 tau_vec = joint_torques_eff[..., joint_idx]
                 u_i = tau_vec - math.mxv(Si_T, pA[idx])[..., 0]
@@ -1048,9 +1047,12 @@ class RBDAlgorithms:
                 inv_d_list[idx] = inv_d
 
                 Ia = IA[idx] - math.mtimes(
-                    math.sxm(inv_d, U_i), math.swapaxes(U_i, -2, -1)
+                    U_i, math.mtimes(inv_d, math.swapaxes(U_i, -2, -1))
                 )
-                gain_vec = (u_i * inv_d)[..., None]
+                gain = math.mtimes(
+                    inv_d, math.expand_dims(math.expand_dims(u_i, axis=-1), axis=-1)
+                )
+                gain_vec = gain[..., 0]
                 pa = pA[idx] + math.mxv(Ia, c[idx]) + math.mxv(U_i, gain_vec)
             else:
                 Ia = IA[idx]
@@ -1061,7 +1063,13 @@ class RBDAlgorithms:
 
         rhs_root = base_ext_body - pA[root_idx] + math.mxv(IA[root_idx], a0_input)
         # Without articulated children IA_root is still the unbatched static inertia.
-        a_base = math.solve(math.broadcast_batch(IA[root_idx], batch_shape), rhs_root)
+        rhs_is_column = rhs_root.ndim == 2 and rhs_root.shape[-1] == 1
+        rhs_root_col = rhs_root if rhs_is_column else rhs_root[..., None]
+        a_base = math.solve(
+            math.broadcast_batch(IA[root_idx], batch_shape), rhs_root_col
+        )
+        if not rhs_is_column:
+            a_base = a_base[..., 0]
 
         a = [None] * node_count
         a[root_idx] = a_base
@@ -1084,7 +1092,10 @@ class RBDAlgorithms:
                 U_i = U_list[idx]
                 U_T_rel_acc = math.mxv(math.swapaxes(U_i, -2, -1), rel_acc)[..., 0]
                 num = u_list[idx] - U_T_rel_acc
-                qdd_col = (num * inv_d_list[idx])[..., None]
+                qdd_col = math.mtimes(
+                    inv_d_list[idx],
+                    math.expand_dims(math.expand_dims(num, axis=-1), axis=-1),
+                )[..., 0]
                 if joint_idx < n:
                     qdd_entries[joint_idx] = qdd_col
                 a_correction_vec = math.mxv(Si, qdd_col)

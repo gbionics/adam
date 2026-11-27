@@ -177,3 +177,14 @@ def test_prismatic_translation_broadcasts_q_over_axis(backend):
     out = to_np(_call(math, "H", "prismatic", q).array)
     expected = XYZ + q[:, None] * AXIS
     np.testing.assert_allclose(out[:, :3, 3], expected, rtol=1e-12, atol=1e-12)
+
+
+def test_numpy_solve_batched_matrices_with_shared_rhs():
+    math, to_np = _backend("numpy")
+    matrices = np.broadcast_to(np.eye(2), (3, 2, 2))
+    rhs = np.eye(2)
+
+    result = math.solve(math.asarray(matrices), math.asarray(rhs))
+
+    assert result.shape == (3, 2, 2)
+    np.testing.assert_allclose(to_np(result.array), matrices)

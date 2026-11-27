@@ -56,6 +56,43 @@ def test_shape_and_values_match_unbatched(adapter, rep, op, batch):
         np.testing.assert_array_equal(adapter.to_np(arg), before)
 
 
+def test_aba_singular_joint_pivot_raises():
+    singular_urdf = """<robot name="singular">
+      <link name="base">
+        <inertial>
+          <origin xyz="0 0 0" rpy="0 0 0"/>
+          <mass value="1"/>
+          <inertia ixx="1" ixy="0" ixz="0" iyy="1" iyz="0" izz="1"/>
+        </inertial>
+      </link>
+      <link name="child">
+        <inertial>
+          <origin xyz="0 0 0" rpy="0 0 0"/>
+          <mass value="1"/>
+          <inertia ixx="0" ixy="0" ixz="0" iyy="0" iyz="0" izz="0"/>
+        </inertial>
+      </link>
+      <joint name="joint" type="revolute">
+        <parent link="base"/>
+        <child link="child"/>
+        <origin xyz="0 0 0" rpy="0 0 0"/>
+        <axis xyz="0 0 1"/>
+        <limit effort="1" lower="-1" upper="1" velocity="1"/>
+      </joint>
+    </robot>"""
+    from adam.numpy import KinDynComputations
+
+    kd = KinDynComputations(singular_urdf, ["joint"])
+    with pytest.raises(np.linalg.LinAlgError, match="Singular matrix"):
+        kd.aba(
+            np.eye(4),
+            np.zeros(1),
+            np.zeros(6),
+            np.zeros(1),
+            np.zeros(1),
+        )
+
+
 @pytest.mark.parametrize("rep", REPRESENTATIONS, ids=lambda r: r.name)
 @pytest.mark.parametrize("batch", ALL_SHAPES, ids=str)
 def test_mass_matrix_is_symmetric(adapter, rep, batch):
@@ -135,8 +172,8 @@ def test_static_caches_are_not_mutated(adapter, batch):
 
 
 @pytest.mark.parametrize("batch", [(), (1,), (16,), (2, 3)], ids=str)
-def test_dynamics_neither_tile_nor_invert(adapter, monkeypatch, batch):
-    """Static data is broadcast rather than tiled; one-DoF ABA pivots use a reciprocal."""
+def test_dynamics_does_not_tile_static_data(adapter, monkeypatch, batch):
+    """Static data is broadcast rather than tiled."""
     math = adapter.kd.rbdalgos.math
 
     def forbid(name):
@@ -147,7 +184,6 @@ def test_dynamics_neither_tile_nor_invert(adapter, monkeypatch, batch):
 
     for owner in (math, math.factory):
         monkeypatch.setattr(owner, "tile", forbid("tile"))
-    monkeypatch.setattr(math, "inv", forbid("inv"))
 
     H, q, v, qd, tau = adapter.inputs(make_state(np.random.default_rng(0), batch))
     adapter.kd.mass_matrix(H, q)

@@ -250,8 +250,4 @@ class ArrayAPISpatialMath(SpatialMath):
 
     def solve(self, A: ArrayAPILike, B: ArrayAPILike) -> ArrayAPILike:
         xp = self._xp(A.array, B.array)
-        a, b = A.array, B.array
-        # A right-hand side with one dim fewer than A is a (batch of) vector(s).
-        if b.ndim == a.ndim - 1:
-            return self.factory.asarray(xp.linalg.solve(a, b[..., None])[..., 0])
-        return self.factory.asarray(xp.linalg.solve(a, b))
+        return self.factory.asarray(xp.linalg.solve(A.array, B.array))
