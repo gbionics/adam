@@ -95,6 +95,36 @@ def test_jax_grad_mass_and_aba(rep, batch):
             np.testing.assert_allclose(g_single, np.asarray(g_batch)[b], **TOL)
 
 
+@pytest.mark.parametrize("rep", REPRESENTATIONS, ids=lambda r: r.name)
+def test_jax_forward_mode_and_vmap(rep):
+    ad = _adapter("jax", rep)
+    import jax
+
+    state = make_state(np.random.default_rng(13), ())
+    H, v, q, qd, tau = (ad.to(state[k]) for k in ("H", "v", "q", "qd", "tau"))
+    mass = lambda q_: ad.kd.mass_matrix(H, q_)
+    aba = lambda q_: ad.kd.aba(H, q_, v, qd, tau)
+    aba_loss = lambda q_: (aba(q_) * W_ABA).sum()
+
+    for f in (mass, aba):
+        np.testing.assert_allclose(jax.jacfwd(f)(q), jax.jacrev(f)(q), **TOL)
+    np.testing.assert_allclose(
+        jax.hessian(aba_loss)(q), jax.jacfwd(jax.grad(aba_loss))(q), **TOL
+    )
+
+    batch = make_state(np.random.default_rng(14), (3,))
+    args = [ad.to(batch[k]) for k in ("H", "q", "v", "qd", "tau")]
+    np.testing.assert_allclose(
+        jax.vmap(ad.kd.aba)(*args), ad.kd.aba(*args), **TOL
+    )
+    qs = args[1]
+    np.testing.assert_allclose(
+        jax.vmap(jax.jacfwd(lambda q_, h: ad.kd.mass_matrix(h, q_)))(qs, args[0]),
+        jax.vmap(jax.jacrev(lambda q_, h: ad.kd.mass_matrix(h, q_)))(qs, args[0]),
+        **TOL,
+    )
+
+
 # ------------------------------------------------------------------- PyTorch
 
 

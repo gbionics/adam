@@ -3,6 +3,7 @@
 
 from dataclasses import dataclass
 
+import jax
 import jax.numpy as jnp
 
 from adam.core.array_api_math import (
@@ -27,6 +28,13 @@ class JaxLikeFactory(ArrayAPIFactory):
             super().__init__(JaxLike, jnp, dtype=jnp.float64, device=None)
         else:
             super().__init__(JaxLike, spec.xp, dtype=spec.dtype, device=spec.device)
+
+    def asarray(self, x) -> JaxLike:
+        # Arrays and tracers keep their placement: forwarding `device=` to jnp.asarray
+        # breaks under vmap/jvp (the tracer sharding has no `spec`).
+        if isinstance(x, jax.Array):
+            return self._like(x.astype(self._dtype))
+        return self._like(jnp.asarray(x, dtype=self._dtype, device=self._device))
 
 
 class SpatialMath(ArrayAPISpatialMath):
