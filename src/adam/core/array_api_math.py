@@ -54,12 +54,10 @@ class ArrayAPILike(ArrayLike):
 
     @property
     def T(self) -> "ArrayAPILike":
-        if getattr(self.array, "ndim", 0) == 0:
+        if getattr(self.array, "ndim", 0) < 2:
             return self.__class__(self.array)
         xp = xp_getter(self.array)
-        return self.__class__(
-            xp.swapaxes(self.array, 0, -1)  # if self.array.ndim != 0 else self.array
-        )
+        return self.__class__(xp.swapaxes(self.array, -1, -2))
 
     def __matmul__(self, other):
         xp = xp_getter(self.array, other.array)
@@ -94,8 +92,7 @@ class ArrayAPILike(ArrayLike):
         return self.__class__(self.array - other.array)
 
     def __rsub__(self, other) -> "ArrayAPILike":
-        xp = xp_getter(self.array, other.array)
-        return self.__class__(xp.squeeze(other.array) - xp.squeeze(self.array))
+        return self.__class__(other.array - self.array)
 
     def __neg__(self) -> "ArrayAPILike":
         return self.__class__(-self.array)
@@ -135,9 +132,7 @@ class ArrayAPIFactory(ArrayLikeFactory):
             batch = shape[:-1]
             x = shape[-1]
         return self._like(
-            self._xp.eye(x, dtype=self._dtype, device=self._device)
-            if batch is None
-            else self._xp.broadcast_to(
+            self._xp.broadcast_to(
                 self._xp.eye(x, dtype=self._dtype, device=self._device), batch + (x, x)
             )
         )

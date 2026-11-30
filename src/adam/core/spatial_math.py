@@ -437,7 +437,8 @@ class SpatialMath:
             npt.ArrayLike: Homogeneous transform
         """
         R = self.R_from_RPY(rpy)
-        p = xyz + q[..., None] * axis
+        # the axis is expressed in the joint frame, i.e. rotated by the origin rpy
+        p = xyz + q[..., None] * self.mxv(R, axis)
         return self.homogeneous(R, p)
 
     def H_from_Pos_RPY(self, xyz: npt.ArrayLike, rpy: npt.ArrayLike) -> npt.ArrayLike:
@@ -555,33 +556,6 @@ class SpatialMath:
         # Compute components
         Sc = self.skew(c)
         R = self.R_from_RPY(rpy)
-        mass_I3 = self.sxm(mass, self.factory.eye(3))
-        mass_Sc = self.sxm(mass, Sc)
-        mass_Sc_T = self.swapaxes(mass_Sc, -1, -2)
-
-        rotated_inertia = R @ inertia_matrix @ self.swapaxes(R, -1, -2)
-        Sc_squared = Sc @ self.swapaxes(Sc, -1, -2)
-        bottom_right = rotated_inertia + self.sxm(mass, Sc_squared)
-
-        # Correct block placement:
-        top = self.concatenate([mass_I3, mass_Sc_T], axis=-1)  # (...,3,6)
-        bottom = self.concatenate([mass_Sc, bottom_right], axis=-1)  # (...,3,6)
-        return self.concatenate([top, bottom], axis=-2)  # (...,6,6)
-
-    def spatial_inertia_with_parameters(self, inertia_matrix, mass, c, rpy):
-        """
-        Args:
-            I (npt.ArrayLike): inertia values parametric
-            mass (npt.ArrayLike): mass value parametric
-            c (npt.ArrayLike): origin of the link parametric
-            rpy (npt.ArrayLike): orientation of the link from urdf
-
-        Returns:
-            npt.ArrayLike: the 6x6 inertia matrix parametric expressed at the origin of the link (with rotation)
-        """
-        Sc = self.skew(c)
-        R = self.R_from_RPY(rpy)
-
         mass_I3 = self.sxm(mass, self.factory.eye(3))
         mass_Sc = self.sxm(mass, Sc)
         mass_Sc_T = self.swapaxes(mass_Sc, -1, -2)
@@ -773,23 +747,6 @@ class SpatialMath:
         bottom = self.concatenate([Z, R_dot], axis=-1)  # (...,3,6)
         return self.concatenate([top, bottom], axis=-2)  # (...,6,6)
 
-    def adjoint_mixed_inverse_derivative(
-        self, H: npt.ArrayLike, v: npt.ArrayLike
-    ) -> npt.ArrayLike:
-        """
-        Args:
-            H (npt.ArrayLike): Homogeneous transform
-            v (npt.ArrayLike): 6D twist
-        Returns:
-            npt.ArrayLike: adjoint matrix derivative
-        """
-        R = H[:3, :3]
-        R_dot = self.skew(v[3:]) @ R
-        X = self.factory.zeros(6, 6)
-        X[:3, :3] = R_dot.T
-        X[3:6, 3:6] = R_dot.T
-        return X
-
     def homogeneous_inverse(self, H: npt.ArrayLike) -> npt.ArrayLike:
         """
         Args:
@@ -803,11 +760,7 @@ class SpatialMath:
         Rp = -(R_T @ p)  # (...,3,1)
 
         top = self.concatenate([R_T, Rp], axis=-1)  # (...,3,4)
-
-        last_row = self.factory.zeros(H.shape[:-2] + (1, 4))
-        last_row = last_row + self.factory.asarray([0, 0, 0, 1])
-
-        return self.concatenate([top, last_row], axis=-2)  # (...,4,4)
+        return self.concatenate([top, H[..., 3:4, :]], axis=-2)  # (...,4,4)
 
     def zeros(self, *x: int) -> npt.ArrayLike:
         """

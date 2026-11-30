@@ -264,7 +264,7 @@ class ParametricLink(Link):
         mass = self.mass
         xyz = self.inertial.origin.xyz
         rpy = self.inertial.origin.rpy
-        return self.math.spatial_inertia_with_parameters(inertia_matrix, mass, xyz, rpy)
+        return self.math.spatial_inertia(inertia_matrix, mass, xyz, rpy)
 
     def homogeneous(self) -> npt.ArrayLike:
         """

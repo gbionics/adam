@@ -77,7 +77,8 @@ def _ref_H(kind, q):
     if kind == "revolute":
         H[:3, :3] = H[:3, :3] @ _rot_axis(AXIS, q)
     elif kind == "prismatic":
-        H[:3, 3] = XYZ + q * AXIS
+        # the axis is expressed in the joint frame, which the origin rpy rotates
+        H[:3, 3] = XYZ + q * (_rot_rpy(RPY) @ AXIS)
     return H
 
 
@@ -175,7 +176,7 @@ def test_prismatic_translation_broadcasts_q_over_axis(backend):
     math, to_np = backend
     q = np.array([0.1, 0.2, 0.3])
     out = to_np(_call(math, "H", "prismatic", q).array)
-    expected = XYZ + q[:, None] * AXIS
+    expected = XYZ + q[:, None] * (_rot_rpy(RPY) @ AXIS)
     np.testing.assert_allclose(out[:, :3, 3], expected, rtol=1e-12, atol=1e-12)
 
 
