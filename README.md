@@ -132,6 +132,9 @@ w_H_f_batch = kinDyn.forward_kinematics('frame_name', w_H_b_batch, joints_batch)
 > [!NOTE]
 > The first call of the jitted function can be slow, since JAX needs to compile the function. Then it will be faster!
 
+> [!NOTE]
+> `jax.jit` freezes the velocity representation set with `set_frame_velocity_representation` at trace time. To switch representation inside jitted code pass it explicitly, e.g. `jit(kinDyn.mass_matrix, static_argnames="representation")(w_H_b, joints, representation=adam.Representations.BODY_FIXED_REPRESENTATION)`.
+
 ### CasADi
 
 ```python
@@ -248,6 +251,27 @@ joints_batch = torch.tensor(np.tile(joints, (num_samples, 1)), dtype=torch.float
 M = kinDyn.mass_matrix(w_H_b_batch, joints_batch)
 w_H_f = kinDyn.forward_kinematics('frame_name', w_H_b_batch, joints_batch)
 ```
+
+#### Speed and training
+
+The NumPy, JAX and PyTorch backends share one tensorized engine: the kinematic tree is processed level by level, so the number of sequential steps is the tree depth, not the number of links. Every operation is differentiable and free of host synchronizations, so it can be used inside a training loop, `torch.compile` and CUDA graphs:
+
+```python
+# gradients flow to joint positions, velocities and torques
+base_vel_batch = torch.zeros(num_samples, 6)
+joints_vel_batch = torch.zeros_like(joints_batch)
+tau = torch.zeros_like(joints_batch, requires_grad=True)
+qdd = kinDyn.aba(w_H_b_batch, joints_batch, base_vel_batch, joints_vel_batch, tau)
+qdd.pow(2).mean().backward()
+
+# on CUDA, torch.compile removes the per-kernel launch overhead
+fast_aba = torch.compile(kinDyn.aba, mode="reduce-overhead")
+```
+
+- `aba(..., check_singular=True)` raises `LinAlgError` when a joint has zero articulated inertia. It is opt-in on PyTorch/JAX because it needs a host synchronization (NumPy always checks); without it a singular pivot yields `inf`/`NaN`.
+- Joint axes must be unit vectors; other axes are rejected when the model is built.
+- JAX runs float32 matmuls at the highest precision to avoid TensorFloat-32 errors on GPU.
+- `benchmarks/benchmark_dynamics.py` measures the algorithms (`--compile reduce-overhead` for the compiled PyTorch path).
 
 ### MuJoCo
 

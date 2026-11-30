@@ -20,8 +20,8 @@ Options: `--backend {numpy,jax,torch}`, `--model` (paths, or the aliases `icub` 
 `stickbot`, resolved locally and never downloaded), `--joints` (`auto`, `all` or a
 comma-separated list), `--frame`, `--device`, `--dtype`, `--representation`, `--ops`,
 `--batch-sizes`, `--warmup`, `--repeat`, `--seed`, `--output`, `--grad`, `--grad-batch`,
-`--memory`. A model that cannot be found locally is listed under `not_measured` in the
-JSON instead of being downloaded.
+`--memory`, `--compile [default|reduce-overhead]` (torch only). A model that cannot be
+found locally is listed under `not_measured` in the JSON instead of being downloaded.
 
 ## Environments (uv)
 
@@ -46,9 +46,10 @@ headers; if the system Python lacks them, create the venv with
   `jax.block_until_ready`.
 - **PyTorch**: forward-only runs use `torch.inference_mode()`; gradient runs
   (`torch.autograd.grad`) are timed with autograd enabled. On CUDA every sample is
-  synchronised before the clock is read.
-- JAX warmed-JIT and PyTorch eager are different execution modes; do not compare them as
-  equivalent.
+  synchronised before the clock is read. With `--compile` the compile + first execution
+  is recorded as `compile_plus_first_exec_ms`, like for JAX.
+- JAX warmed-JIT, PyTorch eager and PyTorch compiled are different execution modes; do not
+  compare them as equivalent.
 - Each result stores the raw per-call samples (`samples_ms`), median, p25/p75 and
   states/second. `--memory` adds allocation volume (PyTorch CPU: sum of positive
   `self_cpu_memory_usage` from the profiler, an upper-bound proxy; CUDA: peak allocation

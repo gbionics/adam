@@ -102,6 +102,13 @@ def parse_args(argv=None) -> argparse.Namespace:
         action="store_true",
         help="record allocation volume (torch: profiler/CUDA peak, jax: XLA temp bytes)",
     )
+    p.add_argument(
+        "--compile",
+        nargs="?",
+        const="default",
+        choices=["default", "reduce-overhead"],
+        help="torch only: run through torch.compile ('reduce-overhead' adds CUDA graphs)",
+    )
     p.add_argument("--output", type=Path, required=True, help="JSON output path")
     return p.parse_args(argv)
 
@@ -287,6 +294,8 @@ class TorchBackend(Backend):
         import torch
 
         fn = OPS[op](self.kd, self.args.frame)
+        if self.args.compile:
+            fn = torch.compile(fn, mode=self.args.compile)
         inputs = [
             torch.as_tensor(a, dtype=self.dtype, device=self.device).requires_grad_(
                 grad
@@ -308,7 +317,15 @@ class TorchBackend(Backend):
 
         cuda = self.device.type == "cuda"
         sync = torch.cuda.synchronize if cuda else lambda: None
-        result = {"samples": time_calls(run, self.args.warmup, self.args.repeat, sync)}
+        result = {}
+        if self.args.compile:
+            t0 = time.perf_counter_ns()
+            run()
+            sync()
+            result["compile_plus_first_exec_ms"] = (
+                time.perf_counter_ns() - t0
+            ) * 1e-6
+        result["samples"] = time_calls(run, self.args.warmup, self.args.repeat, sync)
         if self.args.memory:
             result.update(self._memory(run, cuda))
         return result
@@ -338,6 +355,7 @@ class TorchBackend(Backend):
         info = {
             "torch": torch.__version__,
             "torch_device": str(self.device),
+            "torch_compile": self.args.compile,
             "intra_op_threads": torch.get_num_threads(),
         }
         if self.device.type == "cuda":
