@@ -65,9 +65,6 @@ class Model:
             joints_name_list = [
                 joint.name for joint in joints_list if joint.type != "fixed"
             ]
-            print(
-                f"joints_name_list is None. Setting it to the list of all the joints that are not fixed: {joints_name_list}"
-            )
 
         # check if the joints in the list are in the model
         for joint_str in joints_name_list:

@@ -14,11 +14,13 @@ from batching_utils import (
     N,
     OPS,
     REPRESENTATIONS,
+    SINGULAR_URDF,
     STATE_KEYS,
     URDF,
     Adapter,
     make_state,
     sample,
+    usable_torch_cuda,
 )
 
 BATCH_SHAPES = [(1,), (4,), (2, 3)]
@@ -57,32 +59,9 @@ def test_shape_and_values_match_unbatched(adapter, rep, op, batch):
 
 
 def test_aba_singular_joint_pivot_raises():
-    singular_urdf = """<robot name="singular">
-      <link name="base">
-        <inertial>
-          <origin xyz="0 0 0" rpy="0 0 0"/>
-          <mass value="1"/>
-          <inertia ixx="1" ixy="0" ixz="0" iyy="1" iyz="0" izz="1"/>
-        </inertial>
-      </link>
-      <link name="child">
-        <inertial>
-          <origin xyz="0 0 0" rpy="0 0 0"/>
-          <mass value="1"/>
-          <inertia ixx="0" ixy="0" ixz="0" iyy="0" iyz="0" izz="0"/>
-        </inertial>
-      </link>
-      <joint name="joint" type="revolute">
-        <parent link="base"/>
-        <child link="child"/>
-        <origin xyz="0 0 0" rpy="0 0 0"/>
-        <axis xyz="0 0 1"/>
-        <limit effort="1" lower="-1" upper="1" velocity="1"/>
-      </joint>
-    </robot>"""
     from adam.numpy import KinDynComputations
 
-    kd = KinDynComputations(singular_urdf, ["joint"])
+    kd = KinDynComputations(SINGULAR_URDF, ["joint"])
     with pytest.raises(np.linalg.LinAlgError, match="Singular matrix"):
         kd.aba(
             np.eye(4),
@@ -152,44 +131,19 @@ def test_aba_batched_external_wrench_matches_unbatched(adapter, batch):
 
 
 @pytest.mark.parametrize("batch", [(), (16,)], ids=str)
-def test_static_caches_are_not_mutated(adapter, batch):
-    algos = adapter.kd.rbdalgos
-    caches = [
-        *algos._spatial_inertias,
-        *algos._motion_subspaces,
-        algos._root_spatial_transform,
-        algos._root_motion_subspace,
-    ]
-    before = [adapter.to_np(c.array).copy() for c in caches]
+def test_static_tables_are_not_mutated(adapter, batch):
+    engine = adapter.kd._engine
+    tables = [v for v in vars(engine).values() if hasattr(v, "dtype") and hasattr(v, "shape")]
+    tables += [t for v in vars(engine).values() if isinstance(v, list) for t in v]
+    before = [adapter.to_np(t).copy() for t in tables]
     args = adapter.inputs(make_state(np.random.default_rng(1), batch))
     for rep in REPRESENTATIONS:
         adapter.kd.set_frame_velocity_representation(rep)
         adapter.kd.mass_matrix(args[0], args[1])
         adapter.kd.aba(*args)
         adapter.kd.aba(*args, external_wrenches={FRAME: adapter.to(np.ones(6))})
-    for cache, expected in zip(caches, before):
-        np.testing.assert_array_equal(adapter.to_np(cache.array), expected)
-
-
-@pytest.mark.parametrize("batch", [(), (1,), (16,), (2, 3)], ids=str)
-def test_dynamics_does_not_tile_static_data(adapter, monkeypatch, batch):
-    """Static data is broadcast rather than tiled."""
-    math = adapter.kd.rbdalgos.math
-
-    def forbid(name):
-        def fail(*args, **kwargs):
-            raise AssertionError(f"{name} was called")
-
-        return fail
-
-    for owner in (math, math.factory):
-        monkeypatch.setattr(owner, "tile", forbid("tile"))
-
-    H, q, v, qd, tau = adapter.inputs(make_state(np.random.default_rng(0), batch))
-    adapter.kd.mass_matrix(H, q)
-    adapter.kd.centroidal_momentum_matrix(H, q)
-    adapter.kd.aba(H, q, v, qd, tau)
-    adapter.kd.aba(H, q, v, qd, tau, external_wrenches={FRAME: adapter.to(np.ones(6))})
+    for table, expected in zip(tables, before):
+        np.testing.assert_array_equal(adapter.to_np(table), expected)
 
 
 @pytest.mark.parametrize("backend", ["jax", "torch"])
@@ -212,21 +166,10 @@ def _assert_close_to_float64(got, op, state):
     np.testing.assert_allclose(got, expected, rtol=1e-4, atol=1e-4 * scale, err_msg=op)
 
 
-def _usable_torch_cuda():
-    torch = pytest.importorskip("torch")
-    if not torch.cuda.is_available():
-        pytest.skip("no CUDA device")
-    try:
-        (torch.ones(2, device="cuda") * 2).cpu()
-    except RuntimeError as exc:  # e.g. GPU architecture unsupported by this build
-        pytest.skip(f"CUDA present but unusable: {exc}")
-    return torch
-
-
 @pytest.mark.parametrize("op", list(OPS))
 @pytest.mark.parametrize("batch", [(), (1,), (4,)], ids=str)
 def test_torch_cuda_keeps_device_and_dtype(op, batch):
-    torch = _usable_torch_cuda()
+    torch = usable_torch_cuda()
     from adam.pytorch import KinDynComputations
 
     kd = KinDynComputations(

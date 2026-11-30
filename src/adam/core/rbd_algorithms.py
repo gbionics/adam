@@ -482,6 +482,7 @@ class RBDAlgorithms:
         joint_positions: npt.ArrayLike,
         base_velocity: npt.ArrayLike,
         joint_velocities: npt.ArrayLike,
+        representation: Representations | None = None,
     ) -> npt.ArrayLike:
         """Returns the Jacobian time derivative for `frame`.
 
@@ -491,6 +492,7 @@ class RBDAlgorithms:
             joint_positions (npt.ArrayLike): The joints position
             base_velocity (npt.ArrayLike): The spatial velocity of the base
             joint_velocities (npt.ArrayLike): The joints velocities
+            representation (Representations, optional): Overrides the instance default.
 
         Returns:
             J_dot (npt.ArrayLike): The Jacobian derivative relative to the frame
@@ -501,6 +503,11 @@ class RBDAlgorithms:
             self._convert_to_arraylike(
                 base_transform, joint_positions, base_velocity, joint_velocities
             )
+        )
+        representation = (
+            self.frame_velocity_representation
+            if representation is None
+            else representation
         )
 
         batch_size = base_transform.shape[:-2] if len(base_transform.shape) > 2 else ()
@@ -514,13 +521,13 @@ class RBDAlgorithms:
         B_H_L = traversal.root_to_target
         L_H_B = self.math.homogeneous_inverse(B_H_L)
 
-        if self.frame_velocity_representation == Representations.MIXED_REPRESENTATION:
+        if representation == Representations.MIXED_REPRESENTATION:
             # frame C = B[I] for mixed representation
             B_v_C = self.math.mxv(
                 self.math.adjoint_mixed_inverse(base_transform), base_velocity
             )
         elif (
-            self.frame_velocity_representation
+            representation
             == Representations.INERTIAL_FIXED_REPRESENTATION
         ):
             # frame C = I for inertial-fixed representation
@@ -528,7 +535,7 @@ class RBDAlgorithms:
                 self.math.adjoint_inverse(base_transform), base_velocity
             )
         elif (
-            self.frame_velocity_representation
+            representation
             == Representations.BODY_FIXED_REPRESENTATION
         ):
             # frame C = B for body-fixed representation
@@ -574,17 +581,17 @@ class RBDAlgorithms:
         J_dot = self.math.concatenate([*J_dot_base_cols, *cols_dot], axis=-1)
 
         if (
-            self.frame_velocity_representation
+            representation
             == Representations.BODY_FIXED_REPRESENTATION
         ):
             return J_dot
 
-        elif self.frame_velocity_representation == Representations.MIXED_REPRESENTATION:
+        elif representation == Representations.MIXED_REPRESENTATION:
             adj = self.math.adjoint_mixed
             adj_derivative = self.math.adjoint_mixed_derivative
             adj_inverse = self.math.adjoint_mixed_inverse
         elif (
-            self.frame_velocity_representation
+            representation
             == Representations.INERTIAL_FIXED_REPRESENTATION
         ):
             adj = self.math.adjoint
@@ -668,7 +675,10 @@ class RBDAlgorithms:
         batch_size = base_transform.shape[:-2] if len(base_transform.shape) > 2 else ()
         ori_frame_velocity_representation = self.frame_velocity_representation
         self.frame_velocity_representation = Representations.MIXED_REPRESENTATION
-        _, Jcm = self.crba(base_transform, joint_positions)
+        try:
+            _, Jcm = self.crba(base_transform, joint_positions)
+        finally:
+            self.frame_velocity_representation = ori_frame_velocity_representation
         Xm = self.math.adjoint_mixed(base_transform)
         In = self.math.factory.eye(batch_size + (self.NDoF,))
         Z6n = self.math.factory.zeros(batch_size + (6, self.NDoF))
@@ -692,7 +702,6 @@ class RBDAlgorithms:
             bot = self.math.concatenate([Zn6, In], axis=-1)
             X = self.math.concatenate([top, bot], axis=-2)
             Jcm = Jcm @ X
-        self.frame_velocity_representation = ori_frame_velocity_representation
         return Jcm[..., :3, :] / self._convert_to_arraylike(self.get_total_mass())
 
     def get_total_mass(self):

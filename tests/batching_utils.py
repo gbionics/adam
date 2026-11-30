@@ -3,8 +3,9 @@
 from typing import Callable, NamedTuple
 
 import numpy as np
+import pytest
 
-try:  # must precede `import adam`: KinDynComputations builds a default gravity at import
+try:  # float64 must be enabled before the first JAX array is created
     import jax
 
     jax.config.update("jax_enable_x64", True)
@@ -107,9 +108,32 @@ URDF = """<?xml version="1.0"?>
   </joint>
 </robot>
 """
+# A child with zero inertia: the articulated-body inertia along the joint axis is zero.
+SINGULAR_URDF = """<robot name="singular">
+  <link name="base">
+    <inertial>
+      <origin xyz="0 0 0" rpy="0 0 0"/>
+      <mass value="1"/>
+      <inertia ixx="1" ixy="0" ixz="0" iyy="1" iyz="0" izz="1"/>
+    </inertial>
+  </link>
+  <link name="child">
+    <inertial>
+      <origin xyz="0 0 0" rpy="0 0 0"/>
+      <mass value="1"/>
+      <inertia ixx="0" ixy="0" ixz="0" iyy="0" iyz="0" izz="0"/>
+    </inertial>
+  </link>
+  <joint name="joint" type="revolute">
+    <parent link="base"/>
+    <child link="child"/>
+    <origin xyz="0 0 0" rpy="0 0 0"/>
+    <axis xyz="0 0 1"/>
+    <limit effort="1" lower="-1" upper="1" velocity="1"/>
+  </joint>
+</robot>"""
 JOINTS = ["j1", "j2", "j3", "j4"]
 N = len(JOINTS)
-# The default gravity of the NumPy/PyTorch wrappers is float32-rounded; use an exact vector.
 GRAVITY = np.array([0.0, 0.0, -9.80665, 0.0, 0.0, 0.0])
 FRAME = "l4"
 REPRESENTATIONS = [
@@ -190,6 +214,18 @@ class Adapter:
 
     def call(self, op: str, state: dict):
         return OPS[op].fn(self.kd, *self.inputs(state))
+
+
+def usable_torch_cuda():
+    """The torch module if a working CUDA device is present, otherwise skip the test."""
+    torch = pytest.importorskip("torch")
+    if not torch.cuda.is_available():
+        pytest.skip("no CUDA device")
+    try:
+        (torch.ones(2, device="cuda") * 2).cpu()
+    except RuntimeError as exc:  # e.g. GPU architecture unsupported by this build
+        pytest.skip(f"CUDA present but unusable: {exc}")
+    return torch
 
 
 def make_state(rng: np.random.Generator, batch: tuple) -> dict:
