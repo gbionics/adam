@@ -189,3 +189,51 @@ def test_numpy_solve_batched_matrices_with_shared_rhs():
 
     assert result.shape == (3, 2, 2)
     np.testing.assert_allclose(to_np(result.array), matrices)
+
+
+@pytest.mark.parametrize("name", ["numpy", "jax", "torch", "casadi"])
+def test_vector_join_and_column_concatenation_have_distinct_shapes(name):
+    if name == "casadi":
+        cs = pytest.importorskip("casadi")
+        from adam.casadi.casadi_like import SpatialMath
+
+        math = SpatialMath()
+        to_np = lambda x: np.asarray(cs.DM(x))
+    else:
+        pytest.importorskip(name)
+        math, to_np = _backend(name)
+
+    vectors = [
+        math.asarray(np.arange(6, dtype=np.float64)),
+        math.asarray(np.arange(6, 12, dtype=np.float64)),
+    ]
+    columns = [
+        math.asarray(np.arange(6, dtype=np.float64).reshape(6, 1)),
+        math.asarray(np.arange(6, 12, dtype=np.float64).reshape(6, 1)),
+    ]
+
+    joined = math.join_vectors(vectors)
+    matrix = math.concatenate_columns(columns)
+
+    np.testing.assert_array_equal(to_np(joined.array).reshape(-1), np.arange(12))
+    np.testing.assert_array_equal(
+        to_np(matrix.array),
+        np.column_stack([np.arange(6), np.arange(6, 12)]),
+    )
+    assert tuple(joined.shape) == ((12, 1) if name == "casadi" else (12,))
+    assert tuple(matrix.shape) == (6, 2)
+
+
+def test_torch_array_conversion_preserves_autograd():
+    torch = pytest.importorskip("torch")
+    from adam.pytorch.torch_like import SpatialMath
+
+    math = SpatialMath(spec_from_reference(torch.tensor(0.0, dtype=torch.float64)))
+    source = torch.arange(3, dtype=torch.float32, requires_grad=True)
+
+    converted = math.asarray(source).array
+    converted.sum().backward()
+
+    assert converted.dtype == torch.float64
+    assert source.grad is not None
+    torch.testing.assert_close(source.grad, torch.ones_like(source))

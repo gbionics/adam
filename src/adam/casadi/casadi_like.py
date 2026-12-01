@@ -311,6 +311,10 @@ class SpatialMath(_SpatialMath):
         # concatenate(axis=-1) would stack exactly two column blocks as one long vector
         return CasadiLike(cs.horzcat(*[xi.array for xi in x]))
 
+    @staticmethod
+    def join_vectors(x: Sequence[CasadiLike]) -> CasadiLike:
+        return CasadiLike(cs.vertcat(*[cs.vec(xi.array) for xi in x]))
+
     def transpose(self, x: CasadiLike, dims: tuple) -> CasadiLike:
         # Only 2-D supported; any request means "swap last two"
         return CasadiLike(x.array.T)

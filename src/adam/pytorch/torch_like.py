@@ -30,6 +30,11 @@ class TorchLikeFactory(ArrayAPIFactory):
             super().__init__(TorchLike, spec.xp, dtype=spec.dtype, device=spec.device)
         self.xp = torch
 
+    def asarray(self, x) -> TorchLike:
+        if torch.is_tensor(x):
+            return self._like(x.to(device=self._device, dtype=self._dtype))
+        return self._like(torch.as_tensor(x, dtype=self._dtype, device=self._device))
+
 
 class SpatialMath(ArrayAPISpatialMath):
     def __init__(self, spec: ArraySpec | None = None):

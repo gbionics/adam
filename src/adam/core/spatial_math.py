@@ -319,6 +319,10 @@ class SpatialMath:
         """Concatenate matrix blocks along the last axis (never as stacked vectors)."""
         return self.concatenate(x, axis=-1)
 
+    def join_vectors(self, x: list) -> npt.ArrayLike:
+        """Join vectors along their final dimension."""
+        return self.concatenate(x, axis=-1)
+
     def sxm(self, s: npt.ArrayLike, m: npt.ArrayLike) -> npt.ArrayLike:
         """Computes scalar multiplication with a matrix
 
