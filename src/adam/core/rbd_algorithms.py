@@ -74,6 +74,11 @@ class RBDAlgorithms:
         """Sets the default frame velocity representation."""
         self.frame_velocity_representation = representation
 
+    def _compute_com_weight(self, mass, total_mass):
+        if self.ops.eager and float(total_mass) == 0.0:
+            return self.ops.zeros(mass.shape)
+        return mass / self.ops.asarray(total_mass).reshape(())
+
     def set_root_link(self, model: Model) -> None:
         """Rebinds the algorithms to a re-rooted (or updated) :class:`Model`."""
         data = model.to_model_data(self.ops)
@@ -91,7 +96,7 @@ class RBDAlgorithms:
         self._inertia = data.inertia
         self._com = data.com
         self._total_mass = data.mass.sum()
-        self._com_weight = data.mass / self.ops.asarray(self._total_mass).reshape(())
+        self._com_weight = self._compute_com_weight(data.mass, self._total_mass)
         self._dof_mask = const(data.dof_of_node != NO_DOF)
         self._node_of_dof = index(data.node_of_dof)
         self._parent_in_level = [index(p) for p in data.parent_in_level]
@@ -119,7 +124,7 @@ class RBDAlgorithms:
         cloned._inertia = inertia
         cloned._com = com
         cloned._total_mass = mass.sum()
-        cloned._com_weight = mass / self.ops.asarray(cloned._total_mass).reshape(())
+        cloned._com_weight = self._compute_com_weight(mass, cloned._total_mass)
         if frame_offsets:
             cloned._frames = {
                 name: (

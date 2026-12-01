@@ -14,14 +14,10 @@ class ReversedJoint(Joint):
     child (which are swapped with respect to the original).
 
     Mathematical convention (same as in ``RBDAlgorithms``):
-    * ``spatial_transform(q)``  = ``adjoint_inverse(H(q))``
     * ``homogeneous(q)``        = H(q)   (4x4 homogeneous transform parent→child)
 
     For the reversed joint (new parent ← original child, new child ← original parent):
     * ``H_rev(q)``     = ``H_orig(q)⁻¹``
-    * ``X_rev(q)``     = ``adjoint_inverse(H_rev(q))``
-                       = ``adjoint_inverse(H_orig(q)⁻¹)``
-                       = ``adjoint(H_orig(q))``
     * ``S_rev``        = ``-adjoint(H_orig(0)) @ S_orig``   (constant, pre-computed)
     """
 
@@ -45,9 +41,6 @@ class ReversedJoint(Joint):
 
     def homogeneous(self, q: npt.ArrayLike) -> npt.ArrayLike:
         return self.math.homogeneous_inverse(self.original.homogeneous(q))
-
-    def spatial_transform(self, q: npt.ArrayLike) -> npt.ArrayLike:
-        return self.math.adjoint(self.original.homogeneous(q))
 
     def motion_subspace(self) -> npt.ArrayLike:
         return self._motion_subspace
@@ -109,7 +102,7 @@ class Tree(Iterable):
             if joint.parent not in nodes.keys() or joint.child not in nodes.keys():
                 continue
 
-            if joint.parent not in {l.name for l in nodes[joint.parent].children}:
+            if joint.child not in {l.name for l in nodes[joint.parent].children}:
                 nodes[joint.parent].children.append(nodes[joint.child])
                 nodes[joint.parent].arcs.append(joint)
                 nodes[joint.child].parent = nodes[joint.parent].link
@@ -235,16 +228,11 @@ class Tree(Iterable):
         return ordered_list
 
     @classmethod
-    def get_children(cls, node: Node, list: list):
-        """Recursive method that finds children of child of child
-        Args:
-            node (Node): the analized node
-            list (list): the list of the children that needs to be filled
-        """
-        if node.children is not []:
-            for child in node.children:
-                list.append(child.name)
-                cls.get_children(child, list)
+    def get_children(cls, node: Node, ordered: list[str]):
+        """Recursively append descendant node names in depth-first pre-order."""
+        for child in node.children:
+            ordered.append(child.name)
+            cls.get_children(child, ordered)
 
     def get_idx_from_name(self, name: str) -> int:
         """
@@ -287,14 +275,8 @@ class Tree(Iterable):
         yield from [self.graph[name] for name in self.ordered_nodes_list]
 
     def __reversed__(self) -> Iterator[Node]:
-        """
-        Returns:
-            Node
-
-        Yields:
-            Iterator[Node]: the reversed nodes list
-        """
-        yield from reversed(self)
+        """Yield nodes in reverse depth-first order."""
+        yield from (self.graph[name] for name in reversed(self.ordered_nodes_list))
 
     def __getitem__(self, key) -> Node:
         """get the item at key in the model

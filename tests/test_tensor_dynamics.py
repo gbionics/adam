@@ -142,9 +142,7 @@ def test_branching_tree_dynamics_and_kinematics_invariants(rep, root):
     rng = np.random.default_rng(7)
     H = make_state(rng, (3,))["H"]
     q, v, qd, tau = (rng.uniform(-1, 1, (3, k)) for k in (n, 6, n, n))
-    frames = [
-        f for f in ("l_arm_end", "r_arm_end", "l_leg_end", "torso1") if f != root
-    ]
+    frames = [f for f in ("l_arm_end", "r_arm_end", "l_leg_end", "torso1") if f != root]
     wrenches = {
         frames[0]: rng.uniform(-1, 1, (3, 6)),
         frames[1]: rng.uniform(-1, 1, (3, 6)),
@@ -231,9 +229,7 @@ def test_jacobian_dot_representation_override_does_not_mutate_default(rep):
     expected = reference_kd.kd.jacobian_dot(FRAME, H, q, v, qd)
 
     default_representation = actual.kd.rbdalgos.frame_velocity_representation
-    result = actual.kd.jacobian_dot(
-        FRAME, H, q, v, qd, representation=rep
-    )
+    result = actual.kd.jacobian_dot(FRAME, H, q, v, qd, representation=rep)
 
     np.testing.assert_allclose(result, expected, rtol=1e-9, atol=1e-9)
     assert actual.kd.rbdalgos.frame_velocity_representation == default_representation
@@ -251,7 +247,9 @@ def test_unnormalized_joint_axis_is_rejected():
 
 
 def _singular_aba(kd, xp, **kwargs):
-    return kd.aba(xp.eye(4), xp.zeros(1), xp.zeros(6), xp.zeros(1), xp.zeros(1), **kwargs)
+    return kd.aba(
+        xp.eye(4), xp.zeros(1), xp.zeros(6), xp.zeros(1), xp.zeros(1), **kwargs
+    )
 
 
 def test_aba_check_singular_is_opt_in_off_the_cpu_backends():
@@ -391,3 +389,42 @@ def test_torch_cuda_graph_replay(op):
             dst.copy_(src)
         graph.replay()
         torch.testing.assert_close(out, fn(*new))
+
+
+def test_tree_reversed_and_joints_chain():
+    from adam.numpy import KinDynComputations
+
+    kd = KinDynComputations(URDF, JOINTS)
+    model = kd.rbdalgos.model
+    forward_names = [node.name for node in model.tree]
+    reverse_names = [node.name for node in reversed(model.tree)]
+    assert reverse_names == list(reversed(forward_names))
+
+    chain = model.get_joints_chain(model.tree.root, FRAME)
+    assert len(chain) > 0
+    assert chain[-1].child == FRAME
+    with pytest.raises(ValueError, match="not in the robot model"):
+        model.get_joints_chain(model.tree.root, "nonexistent_frame")
+
+
+def test_massless_model_builds_without_divide_warning():
+    import warnings
+    from adam.numpy import KinDynComputations
+
+    urdf = """
+    <robot name="visual_only">
+      <link name="base"/>
+      <link name="tip"/>
+      <joint name="j1" type="revolute">
+        <parent link="base"/>
+        <child link="tip"/>
+        <origin xyz="0 0 1" rpy="0 0 0"/>
+        <axis xyz="0 0 1"/>
+      </joint>
+    </robot>
+    """
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", RuntimeWarning)
+        kd = KinDynComputations.from_urdf(urdf, joints_name_list=["j1"])
+    H = kd.forward_kinematics("tip", np.eye(4), np.array([0.0]))
+    np.testing.assert_allclose(H[:3, 3], [0.0, 0.0, 1.0])

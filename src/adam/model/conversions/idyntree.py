@@ -1,5 +1,4 @@
 import idyntree.bindings
-import numpy as np
 import urdf_parser_py.urdf
 
 from adam.core.backends import to_numpy
@@ -16,13 +15,13 @@ from adam.model.visuals import (
 
 
 def _to_sequence(x) -> list[float]:
-    """Coerce array-like objects to a plain Python list of floats."""
-    return [float(v) for v in to_numpy(x).ravel()]
+    """Coerce array-like objects and wrappers to a flat Python list of floats."""
+    return to_numpy(x).ravel().tolist()
 
 
 def _to_scalar(x) -> float:
-    """Coerce a scalar-like object to float."""
-    return float(to_numpy(x).ravel()[0])
+    """Coerce a scalar-like object or wrapper to a Python float."""
+    return float(to_numpy(x).flat[0])
 
 
 def to_idyntree_solid_shape(
@@ -44,65 +43,54 @@ def to_idyntree_solid_shape(
     visual_transform.setPosition(visual_position)
     material_name = (
         visual.material.name
-        if hasattr(visual.material, "name") and visual.material is not None
+        if visual.material is not None and getattr(visual.material, "name", None)
         else (getattr(visual, "name", None) or "visual")
     )
     material = idyntree.bindings.Material(material_name)
-    if (
-        visual.material is not None
-        and getattr(visual.material, "color", None) is not None
-    ):
+    rgba = None
+    if visual.material is not None:
+        if getattr(visual.material, "color", None) is not None:
+            rgba = visual.material.color.rgba
+        elif getattr(visual.material, "rgba", None) is not None:
+            rgba = visual.material.rgba
+    if rgba is not None:
         color = idyntree.bindings.Vector4()
-        color[0] = visual.material.color.rgba[0]
-        color[1] = visual.material.color.rgba[1]
-        color[2] = visual.material.color.rgba[2]
-        color[3] = visual.material.color.rgba[3]
+        for idx in range(4):
+            color[idx] = rgba[idx]
         material.setColor(color)
-    if (
-        visual.material is not None
-        and hasattr(visual.material, "rgba")
-        and visual.material.rgba is not None
-    ):
-        color = idyntree.bindings.Vector4()
-        color[0] = visual.material.rgba[0]
-        color[1] = visual.material.rgba[1]
-        color[2] = visual.material.rgba[2]
-        color[3] = visual.material.rgba[3]
-        material.setColor(color)
+
     if isinstance(visual.geometry, (urdf_parser_py.urdf.Box, BoxVisualGeometry)):
         output = idyntree.bindings.Box()
         output.setX(visual.geometry.size[0])
         output.setY(visual.geometry.size[1])
         output.setZ(visual.geometry.size[2])
-        output.setLink_H_geometry(visual_transform)
-        return output
-    if isinstance(
+    elif isinstance(
         visual.geometry, (urdf_parser_py.urdf.Cylinder, CylinderVisualGeometry)
     ):
         output = idyntree.bindings.Cylinder()
         output.setRadius(visual.geometry.radius)
         output.setLength(visual.geometry.length)
-        output.setLink_H_geometry(visual_transform)
-        return output
-    if isinstance(visual.geometry, (urdf_parser_py.urdf.Sphere, SphereVisualGeometry)):
+    elif isinstance(
+        visual.geometry, (urdf_parser_py.urdf.Sphere, SphereVisualGeometry)
+    ):
         output = idyntree.bindings.Sphere()
         output.setRadius(visual.geometry.radius)
-        output.setLink_H_geometry(visual_transform)
-        return output
-    if isinstance(visual.geometry, (urdf_parser_py.urdf.Mesh, MeshVisualGeometry)):
+    elif isinstance(visual.geometry, (urdf_parser_py.urdf.Mesh, MeshVisualGeometry)):
         output = idyntree.bindings.ExternalMesh()
         output.setFilename(visual.geometry.filename)
         output.setScale(visual.geometry.scale)
-        output.setLink_H_geometry(visual_transform)
-        return output
-    if isinstance(visual.geometry, EmbeddedMeshVisualGeometry):
+    elif isinstance(visual.geometry, EmbeddedMeshVisualGeometry):
         raise NotImplementedError(
             "Embedded mesh visuals are not supported by iDynTree conversion."
         )
+    else:
+        raise NotImplementedError(
+            f"The visual type {visual.geometry.__class__} is not supported"
+        )
 
-    raise NotImplementedError(
-        f"The visual type {visual.geometry.__class__} is not supported"
-    )
+    output.setLink_H_geometry(visual_transform)
+    output.setMaterial(material)
+    return output
 
 
 def to_idyntree_link(
@@ -116,21 +104,14 @@ def to_idyntree_link(
         A tuple containing the iDynTree link and the iDynTree solid shapes
     """
     output = idyntree.bindings.Link()
-    input_inertia = link.inertial.inertia
-    inertia_matrix = np.array(
-        [
-            [input_inertia.ixx, input_inertia.ixy, input_inertia.ixz],
-            [input_inertia.ixy, input_inertia.iyy, input_inertia.iyz],
-            [input_inertia.ixz, input_inertia.iyz, input_inertia.izz],
-        ]
-    )
+    inertia_matrix = to_numpy(link.inertial.inertia.matrix)
     inertia_rotation = idyntree.bindings.Rotation.RPY(
         *_to_sequence(link.inertial.origin.rpy)
     )
     idyn_spatial_rotational_inertia = idyntree.bindings.RotationalInertia()
     for i in range(3):
         for j in range(3):
-            idyn_spatial_rotational_inertia.setVal(i, j, inertia_matrix[i, j])
+            idyn_spatial_rotational_inertia.setVal(i, j, float(inertia_matrix[i, j]))
     rotated_inertia = inertia_rotation * idyn_spatial_rotational_inertia
     idyn_spatial_inertia = idyntree.bindings.SpatialInertia()
     com_position = idyntree.bindings.Position.FromPython(
@@ -196,7 +177,7 @@ def to_idyntree_joint(
             )
         return output
 
-    NotImplementedError(f"The joint type {joint.type} is not supported")
+    raise NotImplementedError(f"The joint type {joint.type} is not supported")
 
 
 def to_idyntree_model(model: Model) -> idyntree.bindings.Model:

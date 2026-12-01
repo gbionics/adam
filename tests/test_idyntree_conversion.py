@@ -226,3 +226,42 @@ def test_aba(setup_test):
     )
     residual_fun = (M @ adam_qdd_fun + h - full_tau).full().flatten()
     assert residual_fun == pytest.approx(0.0, abs=1e-4)
+
+
+def test_to_idyntree_joint_rejects_unsupported_type():
+    from adam.model.abc_factories import Joint, Limits, Pose
+    from adam.model.conversions.idyntree import to_idyntree_joint
+    from adam.numpy.numpy_like import SpatialMath
+
+    math = SpatialMath()
+    joint = Joint(
+        math=math,
+        name="ball",
+        parent="base",
+        child="child",
+        type="spherical",
+        axis=math.asarray([0.0, 0.0, 1.0]),
+        origin=Pose.build([0.0, 0.0, 0.0], [0.0, 0.0, 0.0], math),
+        limit=Limits.resolve(None, "spherical"),
+    )
+    with pytest.raises(NotImplementedError, match="spherical"):
+        to_idyntree_joint(joint, 0, 1)
+
+
+def test_to_idyntree_solid_shape_preserves_material_color():
+    from adam.model.abc_factories import Pose
+    from adam.model.conversions.idyntree import to_idyntree_solid_shape
+    from adam.model.visuals import BoxVisualGeometry, Visual, VisualMaterial
+    from adam.numpy.numpy_like import SpatialMath
+
+    math = SpatialMath()
+    visual = Visual(
+        name="colored_box",
+        origin=Pose.build([0.0, 0.0, 0.0], [0.0, 0.0, 0.0], math),
+        geometry=BoxVisualGeometry(size=(0.1, 0.2, 0.3)),
+        material=VisualMaterial(rgba=(1.0, 0.25, 0.5, 0.75)),
+    )
+    shape = to_idyntree_solid_shape(visual)
+    assert shape.isMaterialSet()
+    color = shape.getMaterial().color()
+    assert [color[i] for i in range(4)] == pytest.approx([1.0, 0.25, 0.5, 0.75])

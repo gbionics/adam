@@ -119,26 +119,20 @@ class Model:
                 joint.name for joint in joints_list if joint.type != "fixed"
             ]
 
-        # check if the joints in the list are in the model
-        for joint_str in joints_name_list:
-            if joint_str not in [joint.name for joint in joints_list]:
+        joints_by_name = {joint.name: joint for joint in joints_list}
+        for idx, joint_str in enumerate(joints_name_list):
+            joint = joints_by_name.get(joint_str)
+            if joint is None:
                 raise ValueError(
                     f"{joint_str} is not in the robot model. Check the joints_name_list"
                 )
-
-        # set idx to the actuated joints
-        for [idx, joint_str] in enumerate(joints_name_list):
-            for joint in joints_list:
-                if joint.name == joint_str:
-                    joint.idx = idx
+            joint.idx = idx
 
         tree = Tree.build_tree(links=links_list, joints=joints_list)
 
         if root_link is not None and root_link != tree.root:
             tree = tree.reroot(root_link)
 
-        # generate some useful dict
-        joints: dict[str, Joint] = {joint.name: joint for joint in joints_list}
         links: dict[str, Link] = {link.name: link for link in links_list}
         frames: dict[str, Link] = {frame.name: frame for frame in frames_list}
 
@@ -146,41 +140,27 @@ class Model:
             name=factory.name,
             links=links,
             frames=frames,
-            joints=joints,
+            joints=joints_by_name,
             tree=tree,
             NDoF=len(joints_name_list),
             actuated_joints=joints_name_list,
         )
 
     def get_joints_chain(self, root: str, target: str) -> list[Joint]:
-        """generate the joints chains from a link to a link
-
-        Args:
-            root (str): the starting link
-            target (str): the target link
-
-        Returns:
-            list[Joint]: the list of the joints
-        """
-
-        if target not in list(self.links) and target not in list(self.frames):
-            raise ValueError(f"{target} is not not in the robot model.")
+        """Generate the joint chain from ``root`` to ``target``."""
+        if target not in self.links and target not in self.frames:
+            raise ValueError(f"{target} is not in the robot model.")
 
         if target == root:
             return []
-        chain = []
-        current_node = [
-            joint for joint in self.joints.values() if joint.child == target
-        ][0]
-
-        chain.insert(0, current_node)
-        while current_node.parent != root:
-            current_node = [
-                joint
-                for joint in self.joints.values()
-                if joint.child == current_node.parent
-            ][0]
-            chain.insert(0, current_node)
+        joint_by_child = {joint.child: joint for joint in self.joints.values()}
+        chain: list[Joint] = []
+        current_name = target
+        while current_name != root:
+            joint = joint_by_child[current_name]
+            chain.append(joint)
+            current_name = joint.parent
+        chain.reverse()
         return chain
 
     def get_total_mass(self) -> float:
@@ -202,7 +182,7 @@ class Model:
         try:
             from rich.console import Console
             from rich.table import Table
-        except Exception:
+        except ImportError:
             print("rich is not installed!")
             return
 
@@ -263,7 +243,7 @@ class Model:
             inertia=_pack_array([n.link.spatial_inertia() for n in nodes], ops),
             mass=_pack_scalars([n.link.inertial.mass for n in nodes], ops),
             com=_pack_array(
-                [_unwrap_com(n.link.homogeneous(), ops) for n in nodes], ops
+                [_extract_com(n.link.homogeneous(), ops) for n in nodes], ops
             ),
             frames=_attach_frames(self, index, ops),
         )
@@ -284,10 +264,6 @@ class Model:
         )
 
 
-def _unwrap(value):
-    return getattr(value, "array", value)
-
-
 def _is_numeric_host(value) -> bool:
     return isinstance(value, (np.ndarray, np.generic, float, int)) and not (
         isinstance(value, np.ndarray) and value.dtype == object
@@ -296,29 +272,26 @@ def _is_numeric_host(value) -> bool:
 
 def _pack_array(items: list, ops):
     """Stack model arrays onto ``ops`` while preserving autograd/symbolic entries."""
-    raw = [_unwrap(item) for item in items]
-    if all(_is_numeric_host(x) for x in raw):
-        return ops.const(np.stack(raw))
-    return ops.stack([ops.asarray(x) for x in raw])
+    if all(_is_numeric_host(x) for x in items):
+        return ops.const(np.stack(items))
+    return ops.stack([ops.asarray(x) for x in items])
 
 
 def _pack_scalars(items: list, ops):
     """Stack scalar link masses onto ``ops`` without detaching differentiable/symbolic entries."""
-    raw = [_unwrap(item) for item in items]
-    if all(_is_numeric_host(x) for x in raw):
+    if all(_is_numeric_host(x) for x in items):
         return ops.const(
             np.array(
-                [float(np.asarray(x).reshape(-1)[0]) for x in raw], dtype=np.float64
+                [float(np.asarray(x).reshape(-1)[0]) for x in items], dtype=np.float64
             )
         )
-    return ops.stack([ops.asarray(x).reshape(()) for x in raw])
+    return ops.stack([ops.asarray(x).reshape(()) for x in items])
 
 
-def _unwrap_com(homogeneous, ops):
-    raw = _unwrap(homogeneous)
-    if _is_numeric_host(raw):
-        return raw[:3, 3]
-    return ops.asarray(raw)[:3, 3]
+def _extract_com(homogeneous, ops):
+    if _is_numeric_host(homogeneous):
+        return homogeneous[:3, 3]
+    return ops.asarray(homogeneous)[:3, 3]
 
 
 def _joint_origin(joint: Joint | None):
@@ -370,7 +343,7 @@ def _dof_chain(
 
 def _compose_frame_offset(joints: list[Joint], ops):
     """Compose fixed-joint transforms from a tree node to an attached frame."""
-    origins = [_unwrap(_joint_origin(joint)) for joint in joints]
+    origins = [_joint_origin(joint) for joint in joints]
     if all(_is_numeric_host(origin) for origin in origins):
         offset = np.eye(4)
         for origin in origins:

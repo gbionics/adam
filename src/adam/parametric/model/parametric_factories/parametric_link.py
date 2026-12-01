@@ -2,7 +2,6 @@ import copy
 import math
 from enum import Enum
 
-import numpy.typing as npt
 import urdf_parser_py.urdf
 
 from adam.core.spatial_math import SpatialMath
@@ -17,14 +16,6 @@ class Geometry(Enum):
     BOX = 1
     CYLINDER = 2
     SPHERE = 3
-
-
-class Side(Enum):
-    """The possible sides of a box geometry"""
-
-    WIDTH = 1
-    HEIGHT = 2
-    DEPTH = 3
 
 
 class ParametricLink(Link):
@@ -47,14 +38,15 @@ class ParametricLink(Link):
         )
         self.visuals = []
         self.geometry_type, self.visual_data = self.get_geometry(self.original_visual)
-        original_volume, _ = self.compute_volume(length_multiplier=1.0)
+        original_volume, self._original_dims = self.compute_volume(
+            length_multiplier=1.0
+        )
         self.original_density = link.inertial.mass / original_volume
         self.link_offset = self.compute_offset()
         self.volume, self.visual_data_new = self.compute_volume(
             length_multiplier=self.length_multiplier
         )
-        self.mass = self.compute_mass()
-        self.mass = self.math.asarray(self.mass)
+        self.mass = self.math.asarray(self.compute_mass())
         inertia_parametric = self.compute_inertia_parametric()
         origin = self.modify_origin()
         self.inertial = Inertial(
@@ -64,81 +56,40 @@ class ParametricLink(Link):
         if build_visuals:
             self.update_visuals()
 
-    def get_principal_length(self):
-        """Method computing the principal link length, i.e. the dimension in which the kinematic chain grows"""
+    def _principal_length(self, dims):
+        """Return the link dimension along which the kinematic chain grows."""
         if self.geometry_type == Geometry.CYLINDER:
-            xyz_rpy = [
-                *self.original_visual.origin.xyz,
-                *self.original_visual.origin.rpy,
-            ]
-            if xyz_rpy[3] < 0.0 or xyz_rpy[4] > 0.0:
-                v_l = (
-                    2 * self.visual_data.radius
-                )  # returning the diameter, since the orientation of the shape is such that the radius is the principal lenght
-            else:
-                v_l = (
-                    self.visual_data.length
-                )  # returning the lenght, since the orientation of the shape is such that the radius is the principal lenght
-        elif self.geometry_type == Geometry.SPHERE:
-            v_l = self.visual_data.radius
-        elif self.geometry_type == Geometry.BOX:
-            v_l = self.visual_data.size[2]
-        else:
-            raise ValueError("THE GEOMETRY IS NOT SPECIFIED")
-        return v_l
+            rpy = self.original_visual.origin.rpy
+            if rpy[0] < 0.0 or rpy[1] > 0.0:
+                return 2 * dims[1]
+            return dims[0]
+        if self.geometry_type == Geometry.SPHERE:
+            return dims
+        if self.geometry_type == Geometry.BOX:
+            return dims[2]
+        raise ValueError("THE GEOMETRY IS NOT SPECIFIED")
+
+    def get_principal_length(self):
+        """Return the original principal link length."""
+        return self._principal_length(self._original_dims)
 
     def get_principal_length_parametric(self):
-        """Method computing the principal link length parametric, i.e. the dimension in which the kinematic chain grows"""
-        if self.geometry_type == Geometry.CYLINDER:
-            xyz_rpy = [
-                *self.original_visual.origin.xyz,
-                *self.original_visual.origin.rpy,
-            ]
-            if xyz_rpy[3] < 0.0 or xyz_rpy[4] > 0.0:
-                v_l = (
-                    2 * self.visual_data_new[1]
-                )  # returning the diameter, since the orientation of the shape is such that the radius is the principal lenght
-            else:
-                v_l = self.visual_data_new[
-                    0
-                ]  # returning the lenght, since the orientation of the shape is such that the radius is the principal lenght
-        elif self.geometry_type == Geometry.SPHERE:
-            v_l = self.visual_data_new
-        elif self.geometry_type == Geometry.BOX:
-            v_l = self.visual_data_new[2]
-        else:
-            raise ValueError("THE GEOMETRY IS NOT SPECIFIED")
-        return v_l
+        """Return the parametrized principal link length."""
+        return self._principal_length(self.visual_data_new)
 
     def compute_offset(self):
-        """
-        Returns:
-            npt.ArrayLike: link offset
-        """
-        xyz_rpy = [*self.original_visual.origin.xyz, *self.original_visual.origin.rpy]
+        """Return the link offset along the principal axis."""
         v_l = self.get_principal_length()
-        v_o = xyz_rpy[2]
-        if v_o < 0:
-            link_offset = v_l / 2 + v_o
-        else:
-            link_offset = v_o - v_l / 2
-        return link_offset
+        v_o = self.original_visual.origin.xyz[2]
+        return v_l / 2 + v_o if v_o < 0 else v_o - v_l / 2
 
     def compute_joint_offset(self, joint_i, parent_offset):
-        """
-        Returns:
-            npt.ArrayLike: the child joint offset
-        """
-        # Taking the principal direction i.e. the length
+        """Return the child joint offset along the principal axis."""
         v_l = self.get_principal_length()
         j_0 = joint_i.origin.xyz[2]
         if j_0 < 0:
-            joint_offset_temp = -(v_l + j_0 - parent_offset)
-            joint_offset = joint_offset_temp
-        else:
-            joint_offset_temp = v_l + parent_offset - j_0
-            joint_offset = joint_offset_temp
-        return joint_offset
+            return -(v_l + j_0 - parent_offset)
+        return v_l + parent_offset - j_0
 
     @staticmethod
     def get_geometry(visual_obj):
@@ -158,26 +109,24 @@ class ParametricLink(Link):
         )
 
     def compute_volume(self, length_multiplier):
-        """
-        Returns:
-            (npt.ArrayLike, npt.ArrayLike): the volume and the dimension parametric
-        """
-        volume = 0.0
-        visual_data_new = [0.0, 0.0, 0.0]
-        """Modifies a link's volume by a given multiplier, in a manner that is logical with the link's geometry"""
+        """Compute scaled volume and dimensions for the link's geometry."""
         if self.geometry_type == Geometry.BOX:
-            visual_data_new[0] = self.visual_data.size[0]  # * self.length_multiplier[0]
-            visual_data_new[1] = self.visual_data.size[1]  # * self.length_multiplier[1]
-            visual_data_new[2] = self.visual_data.size[2] * length_multiplier
-            volume = visual_data_new[0] * visual_data_new[1] * visual_data_new[2]
-        elif self.geometry_type == Geometry.CYLINDER:
-            visual_data_new[0] = self.visual_data.length * length_multiplier
-            visual_data_new[1] = self.visual_data.radius  # * self.length_multiplier[1]
-            volume = math.pi * visual_data_new[1] ** 2 * visual_data_new[0]
-        elif self.geometry_type == Geometry.SPHERE:
-            visual_data_new = self.visual_data.radius * length_multiplier
-            volume = 4 * math.pi * visual_data_new**3 / 3
-        return volume, visual_data_new
+            dims = [
+                self.visual_data.size[0],
+                self.visual_data.size[1],
+                self.visual_data.size[2] * length_multiplier,
+            ]
+            return dims[0] * dims[1] * dims[2], dims
+        if self.geometry_type == Geometry.CYLINDER:
+            dims = [
+                self.visual_data.length * length_multiplier,
+                self.visual_data.radius,
+            ]
+            return math.pi * dims[1] ** 2 * dims[0], dims
+        if self.geometry_type == Geometry.SPHERE:
+            radius = self.visual_data.radius * length_multiplier
+            return 4 * math.pi * radius**3 / 3, radius
+        return 0.0, [0.0, 0.0, 0.0]
 
     def compute_mass(self):
         """
@@ -194,18 +143,15 @@ class ParametricLink(Link):
         """
         origin = self.original_visual.origin
         if self.geometry_type == Geometry.SPHERE:
-            "in case of a sphere the origin of the link does not change"
-            # convert to Pose to ensure ArrayLike semantics for math operations
             return Pose.build(origin.xyz, origin.rpy, self.math)
 
-        xyz = copy.deepcopy(origin.xyz)
+        xyz = list(origin.xyz)
         v_o = xyz[2]
         length = self.get_principal_length_parametric()
         if v_o < 0:
             xyz[2] = self.link_offset - length / 2
         else:
             xyz[2] = length / 2 + self.link_offset
-        # convert to Pose to ensure ArrayLike semantics for math operations
         return Pose.build(xyz, origin.rpy, self.math)
 
     def compute_inertia_parametric(self):
@@ -214,7 +160,6 @@ class ParametricLink(Link):
             Inertia Parametric: inertia (ixx, iyy and izz) with the formula that corresponds to the geometry
         Formulas retrieved from https://en.wikipedia.org/wiki/List_of_moments_of_inertia
         """
-        xyz_rpy = [*self.original_visual.origin.xyz, *self.original_visual.origin.rpy]
         mass = self.mass
         if self.geometry_type == Geometry.BOX:
             coeff_x = (self.visual_data_new[1] ** 2 + self.visual_data_new[2] ** 2) / 12
@@ -231,52 +176,21 @@ class ParametricLink(Link):
             ixx = mass * coeff_xy
             iyy = mass * coeff_xy
             izz = mass * coeff_zz
+            rpy = self.original_visual.origin.rpy
             # Handle orientation swaps without item assignment
-            if xyz_rpy[3] > 0 and xyz_rpy[4] == 0.0 and xyz_rpy[5] == 0.0:
+            if rpy[0] > 0 and rpy[1] == 0.0 and rpy[2] == 0.0:
                 iyy, izz = izz, ixx
-            elif xyz_rpy[4] > 0.0:
+            elif rpy[1] > 0.0:
                 ixx, izz = izz, iyy
         elif self.geometry_type == Geometry.SPHERE:
             coeff_s = 2 * self.visual_data_new**2 / 5
             ixx = mass * coeff_s
             iyy, izz = ixx, ixx
         else:
-            # Default to zeros if geometry is unknown
             ixx, iyy, izz = 0.0, 0.0, 0.0
-        iyz, ixz, ixy = 0.0, 0.0, 0.0
-        ixx = self.math.asarray(ixx)
-        iyy = self.math.asarray(iyy)
-        izz = self.math.asarray(izz)
-        ixy = self.math.asarray(ixy)
-        ixz = self.math.asarray(ixz)
-        iyz = self.math.asarray(iyz)
 
         return Inertia.build(
-            ixx=ixx, ixy=ixy, ixz=ixz, iyy=iyy, iyz=iyz, izz=izz, math=self.math
-        )
-
-    def spatial_inertia(self) -> npt.ArrayLike:
-        """
-        Returns:
-            npt.ArrayLike: the 6x6 inertia matrix expressed at the
-                           origin of the link (with rotation)
-        """
-        inertia_matrix = self.inertial.inertia.get_matrix()
-        mass = self.mass
-        xyz = self.inertial.origin.xyz
-        rpy = self.inertial.origin.rpy
-        return self.math.spatial_inertia(inertia_matrix, mass, xyz, rpy)
-
-    def homogeneous(self) -> npt.ArrayLike:
-        """
-        Returns:
-            npt.ArrayLike: the homogeneous transform of the link
-        """
-        xyz = self.inertial.origin.xyz
-        rpy = self.inertial.origin.rpy
-        return self.math.H_from_Pos_RPY(
-            xyz,
-            rpy,
+            ixx=ixx, ixy=0.0, ixz=0.0, iyy=iyy, iyz=0.0, izz=izz, math=self.math
         )
 
     def update_visuals(self):

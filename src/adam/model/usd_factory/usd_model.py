@@ -2,16 +2,22 @@ from __future__ import annotations
 
 import pathlib
 import warnings
-from dataclasses import dataclass
 from typing import Any, Optional, TYPE_CHECKING
 
 import numpy as np
 from scipy.spatial.transform import Rotation as R
 
 from adam.core.spatial_math import SpatialMath
-from adam.model.abc_factories import Limits, ModelFactory
-from adam.model.std_factories.std_joint import StdJoint
-from adam.model.std_factories.std_link import StdLink
+from adam.model.abc_factories import (
+    Inertia,
+    Inertial,
+    Joint,
+    Limits,
+    Link,
+    ModelFactory,
+    Pose,
+    partition_links_and_frames,
+)
 from adam.model.visuals import Visual
 
 from .usd_visual import USDVisualBuilder
@@ -19,47 +25,17 @@ from .usd_visual import USDVisualBuilder
 if TYPE_CHECKING:
     from pxr import Usd
 
-
-@dataclass
-class USDOrigin:
-    xyz: np.ndarray
-    rpy: np.ndarray
-
-
-@dataclass
-class USDInertia:
-    ixx: float
-    ixy: float
-    ixz: float
-    iyy: float
-    iyz: float
-    izz: float
-
-
-@dataclass
-class USDInertial:
-    mass: float
-    inertia: USDInertia
-    origin: USDOrigin
-
-
-@dataclass
-class USDLink:
-    name: str
-    inertial: USDInertial
-    visuals: list[Visual]
-    collisions: list
-
-
-@dataclass
-class USDJoint:
-    name: str
-    parent: str
-    child: str
-    joint_type: str
-    axis: Optional[np.ndarray]
-    origin: USDOrigin
-    limit: Optional[Limits]
+_AXIS_VECTORS: dict[str, tuple[float, float, float]] = {
+    "X": (1.0, 0.0, 0.0),
+    "+X": (1.0, 0.0, 0.0),
+    "-X": (-1.0, 0.0, 0.0),
+    "Y": (0.0, 1.0, 0.0),
+    "+Y": (0.0, 1.0, 0.0),
+    "-Y": (0.0, -1.0, 0.0),
+    "Z": (0.0, 0.0, 1.0),
+    "+Z": (0.0, 0.0, 1.0),
+    "-Z": (0.0, 0.0, -1.0),
+}
 
 
 def _quat_to_wxyz(q: Any) -> np.ndarray:
@@ -69,6 +45,16 @@ def _quat_to_wxyz(q: Any) -> np.ndarray:
 
 def _rotation_from_usd_quat(q: Any) -> R:
     return R.from_quat(_quat_to_wxyz(q), scalar_first=True)
+
+
+def _rotation_to_rpy(rot: R) -> np.ndarray:
+    with warnings.catch_warnings():
+        warnings.filterwarnings(
+            "ignore",
+            message="Gimbal lock detected.*",
+            category=UserWarning,
+        )
+        return rot.as_euler("xyz")
 
 
 def _vec3_to_np(v: Any) -> np.ndarray:
@@ -101,8 +87,10 @@ class USDModelFactory(ModelFactory):
 
         self._links, self._path_to_link_name = self._build_links()
         self._joints = self._build_joints()
-        self._child_map = self._build_child_map()
         self._frame_links, self._frame_joints = self._build_frame_xforms()
+        self._real_links, self._body_frames = partition_links_and_frames(
+            self._links, self._joints
+        )
 
     def _import_openusd(self):
         try:
@@ -170,22 +158,12 @@ class USDModelFactory(ModelFactory):
     def _axis_token_to_vector(self, axis_token: Any) -> Optional[np.ndarray]:
         if axis_token is None:
             return None
-        token = str(axis_token).strip().upper()
-        if token in {"X", "+X"}:
-            return np.array([1.0, 0.0, 0.0], dtype=float)
-        if token in {"Y", "+Y"}:
-            return np.array([0.0, 1.0, 0.0], dtype=float)
-        if token in {"Z", "+Z"}:
-            return np.array([0.0, 0.0, 1.0], dtype=float)
-        if token == "-X":
-            return np.array([-1.0, 0.0, 0.0], dtype=float)
-        if token == "-Y":
-            return np.array([0.0, -1.0, 0.0], dtype=float)
-        if token == "-Z":
-            return np.array([0.0, 0.0, -1.0], dtype=float)
-        raise ValueError(f"Unsupported USD joint axis token: {axis_token}")
+        vec = _AXIS_VECTORS.get(str(axis_token).strip().upper())
+        if vec is None:
+            raise ValueError(f"Unsupported USD joint axis token: {axis_token}")
+        return np.array(vec, dtype=float)
 
-    def _mass_api_to_inertial(self, prim: Any) -> USDInertial:
+    def _mass_api_to_inertial(self, prim: Any) -> Inertial:
         mass_api = self.UsdPhysics.MassAPI.Get(self.stage, prim.GetPath())
 
         mass_attr = mass_api.GetMassAttr()
@@ -230,17 +208,18 @@ class USDModelFactory(ModelFactory):
         I_diag = np.diag(diagonal_inertia)
         I_link = R_mat @ I_diag @ R_mat.T
 
-        return USDInertial(
-            mass=mass,
-            inertia=USDInertia(
+        return Inertial(
+            mass=self.math.asarray(mass),
+            inertia=Inertia.build(
                 ixx=float(I_link[0, 0]),
                 ixy=float(I_link[0, 1]),
                 ixz=float(I_link[0, 2]),
                 iyy=float(I_link[1, 1]),
                 iyz=float(I_link[1, 2]),
                 izz=float(I_link[2, 2]),
+                math=self.math,
             ),
-            origin=USDOrigin(xyz=center_of_mass, rpy=np.zeros(3)),
+            origin=Pose.build(center_of_mass, np.zeros(3), self.math),
         )
 
     def _link_visuals(self, link_prim: Any) -> list[Visual]:
@@ -316,8 +295,8 @@ class USDModelFactory(ModelFactory):
             and str(prim.GetPath()) in selected_paths
         ]
 
-    def _build_links(self) -> tuple[list[StdLink], dict[str, str]]:
-        links: list[StdLink] = []
+    def _build_links(self) -> tuple[list[Link], dict[str, str]]:
+        links: list[Link] = []
         path_to_link_name: dict[str, str] = {}
         names_seen: set[str] = set()
         rigid_body_prims = self._discover_rigid_body_prims()
@@ -348,13 +327,15 @@ class USDModelFactory(ModelFactory):
         )
 
         for prim in rigid_body_prims:
-            link = USDLink(
-                name=prim.GetName(),
-                inertial=self._mass_api_to_inertial(prim),
-                visuals=self._link_visuals(prim),
-                collisions=[],
+            links.append(
+                Link(
+                    math=self.math,
+                    name=prim.GetName(),
+                    inertial=self._mass_api_to_inertial(prim),
+                    visuals=self._link_visuals(prim),
+                    collisions=[],
+                )
             )
-            links.append(StdLink(link, self.math, visuals=link.visuals))
 
         return links, path_to_link_name
 
@@ -396,7 +377,7 @@ class USDModelFactory(ModelFactory):
 
         return Limits(lower=lower, upper=upper, effort=None, velocity=None)
 
-    def _local_pose_to_origin(self, joint: Any) -> USDOrigin:
+    def _local_pose_to_origin(self, joint: Any) -> Pose:
         pos0 = joint.GetLocalPos0Attr().Get()
         rot0 = joint.GetLocalRot0Attr().Get()
         pos1 = joint.GetLocalPos1Attr().Get()
@@ -419,22 +400,11 @@ class USDModelFactory(ModelFactory):
         R0 = _rotation_from_usd_quat(rot0)
         R1 = _rotation_from_usd_quat(rot1)
 
-        # Combined rotation: R0 * R1^{-1}
         R_combined = R0 * R1.inv()
-        # Combined translation: p0 - R_combined * p1
         p_combined = p0 - R_combined.apply(p1)
+        return Pose.build(p_combined, _rotation_to_rpy(R_combined), self.math)
 
-        with warnings.catch_warnings():
-            warnings.filterwarnings(
-                "ignore",
-                message="Gimbal lock detected.*",
-                category=UserWarning,
-            )
-            rpy_combined = R_combined.as_euler("xyz")
-
-        return USDOrigin(xyz=p_combined, rpy=rpy_combined)
-
-    def _build_joint_from_prim(self, prim: Any) -> Optional[StdJoint]:
+    def _build_joint_from_prim(self, prim: Any) -> Optional[Joint]:
         joint = self.UsdPhysics.Joint(prim)
         body0_targets = joint.GetBody0Rel().GetTargets()
         body1_targets = joint.GetBody1Rel().GetTargets()
@@ -479,25 +449,27 @@ class USDModelFactory(ModelFactory):
                 else:
                     axis = axis_in_anchor
 
-        usd_joint = USDJoint(
+        return Joint(
+            math=self.math,
             name=prim.GetName(),
             parent=parent_name,
             child=child_name,
-            joint_type=joint_type,
-            axis=axis,
+            type=joint_type,
+            axis=None if axis is None else self.math.asarray(axis),
             origin=self._local_pose_to_origin(joint),
-            limit=self._joint_limits(joint_schema, joint_type),
+            limit=Limits.resolve(
+                self._joint_limits(joint_schema, joint_type), joint_type
+            ),
         )
-        return StdJoint(usd_joint, self.math)
 
-    def _build_joints(self) -> list[StdJoint]:
+    def _build_joints(self) -> list[Joint]:
         # Search the entire stage for joints rather than only under the
         # articulation root.  Some converters (e.g. Newton urdf-usd-converter)
         # place joints in a sibling scope (e.g. /Robot/Physics/) rather than
         # under the articulation root (e.g. /Robot/Geometry/root_link).
         # _build_joint_from_prim already filters by checking that body targets
         # belong to our discovered rigid bodies, so a stage-wide scan is safe.
-        joints: list[StdJoint] = []
+        joints: list[Joint] = []
 
         for prim in self.stage.TraverseAll():
             if not prim.IsA(self.UsdPhysics.Joint):
@@ -508,12 +480,10 @@ class USDModelFactory(ModelFactory):
 
         return joints
 
-    def _build_frame_xforms(self) -> tuple[list[StdLink], list[StdJoint]]:
+    def _build_frame_xforms(self) -> tuple[list[Link], list[Joint]]:
         """Discover child Xform prims of rigid bodies and expose them as frames."""
-        import warnings as _warn
-
-        frame_links: list[StdLink] = []
-        frame_joints: list[StdJoint] = []
+        frame_links: list[Link] = []
+        frame_joints: list[Joint] = []
         existing_names = set(self._path_to_link_name.values())
 
         for parent_path, parent_name in list(self._path_to_link_name.items()):
@@ -534,84 +504,44 @@ class USDModelFactory(ModelFactory):
                 local_transform = xformable.GetLocalTransformation()
                 translate = local_transform.ExtractTranslation()
                 rot_quat = local_transform.ExtractRotationQuat()
-                R_frame = _rotation_from_usd_quat(rot_quat)
-                with _warn.catch_warnings():
-                    _warn.filterwarnings(
-                        "ignore",
-                        message="Gimbal lock detected.*",
-                        category=UserWarning,
+                rpy = _rotation_to_rpy(_rotation_from_usd_quat(rot_quat))
+
+                frame_links.append(
+                    Link(
+                        math=self.math,
+                        name=child_name,
+                        inertial=Inertial.zero(self.math),
+                        visuals=[],
+                        collisions=[],
                     )
-                    rpy = R_frame.as_euler("xyz")
-
-                zero_inertial = USDInertial(
-                    mass=0.0,
-                    inertia=USDInertia(
-                        ixx=0.0, ixy=0.0, ixz=0.0, iyy=0.0, iyz=0.0, izz=0.0
-                    ),
-                    origin=USDOrigin(xyz=np.zeros(3), rpy=np.zeros(3)),
                 )
-                frame_link = USDLink(
-                    name=child_name,
-                    inertial=zero_inertial,
-                    visuals=[],
-                    collisions=[],
-                )
-                frame_links.append(StdLink(frame_link, self.math))
-
-                frame_joint = USDJoint(
-                    name=f"{parent_name}_to_{child_name}_fixed",
-                    parent=parent_name,
-                    child=child_name,
-                    joint_type="fixed",
-                    axis=None,
-                    origin=USDOrigin(
-                        xyz=np.array(
-                            [translate[0], translate[1], translate[2]], dtype=float
+                frame_joints.append(
+                    Joint(
+                        math=self.math,
+                        name=f"{parent_name}_to_{child_name}_fixed",
+                        parent=parent_name,
+                        child=child_name,
+                        type="fixed",
+                        axis=None,
+                        origin=Pose.build(
+                            np.array(
+                                [translate[0], translate[1], translate[2]], dtype=float
+                            ),
+                            rpy,
+                            self.math,
                         ),
-                        rpy=rpy,
-                    ),
-                    limit=None,
+                        limit=Limits.resolve(None, "fixed"),
+                    )
                 )
-                frame_joints.append(StdJoint(frame_joint, self.math))
                 existing_names.add(child_name)
 
         return frame_links, frame_joints
 
-    def _build_child_map(self) -> dict[str, list[str]]:
-        child_map: dict[str, list[str]] = {}
-        for joint in self._joints:
-            child_map.setdefault(joint.parent, []).append(joint.child)
-        return child_map
-
-    def build_joint(self, joint) -> StdJoint:  # pragma: no cover - required by ABC
-        raise NotImplementedError("USDModelFactory does not build joints externally")
-
-    def build_link(self, link) -> StdLink:  # pragma: no cover - required by ABC
-        raise NotImplementedError("USDModelFactory does not build links externally")
-
-    def get_joints(self) -> list[StdJoint]:
+    def get_joints(self) -> list[Joint]:
         return self._joints + self._frame_joints
 
-    def _has_non_fixed_joint(self, link_name: str) -> bool:
-        return any(j.child == link_name and j.type != "fixed" for j in self._joints)
+    def get_links(self) -> list[Link]:
+        return list(self._real_links)
 
-    def get_links(self) -> list[StdLink]:
-        return [
-            link
-            for link in self._links
-            if (
-                float(link.inertial.mass) != 0.0
-                or link.name in self._child_map.keys()
-                or self._has_non_fixed_joint(link.name)
-            )
-        ]
-
-    def get_frames(self) -> list[StdLink]:
-        body_frames = [
-            link
-            for link in self._links
-            if float(link.inertial.mass) == 0.0
-            and link.name not in self._child_map.keys()
-            and not self._has_non_fixed_joint(link.name)
-        ]
-        return body_frames + self._frame_links
+    def get_frames(self) -> list[Link]:
+        return self._body_frames + self._frame_links

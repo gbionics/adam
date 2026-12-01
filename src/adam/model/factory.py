@@ -25,40 +25,28 @@ def _is_usd_stage(obj: Any) -> bool:
     return cls_name == "Stage" and cls_module == "pxr.Usd"
 
 
-def _is_urdf(obj: Any) -> bool:
-    """Check if obj is a URDF."""
+def _path_suffix(obj: Any) -> str:
     if isinstance(obj, pathlib.Path):
-        return obj.suffix.lower() == ".urdf"
+        return obj.suffix.lower()
+    if isinstance(obj, str) and "\x00" not in obj:
+        return pathlib.Path(obj).suffix.lower()
+    return ""
 
+
+def _is_urdf(obj: Any) -> bool:
+    """Check if obj is a URDF path or inline XML string."""
     if isinstance(obj, str):
         s = obj.lstrip()
         if s.startswith("<") and "<robot" in s[:2048].lower():
             return True
-        try:
-            return pathlib.Path(obj).suffix.lower() == ".urdf"
-        except Exception:
-            return False
-
-    return False
+    return _path_suffix(obj) == ".urdf"
 
 
 def _is_usd_path(obj: Any) -> bool:
     """Check if obj is a path to an OpenUSD file."""
-    usd_exts = {".usd", ".usda", ".usdc", ".usdz"}
-
-    if isinstance(obj, pathlib.Path):
-        return obj.suffix.lower() in usd_exts
-
-    if isinstance(obj, str):
-        # avoid clashing with inline XML strings
-        if obj.lstrip().startswith("<"):
-            return False
-        try:
-            return pathlib.Path(obj).suffix.lower() in usd_exts
-        except Exception:
-            return False
-
-    return False
+    if isinstance(obj, str) and obj.lstrip().startswith("<"):
+        return False
+    return _path_suffix(obj) in {".usd", ".usda", ".usdc", ".usdz"}
 
 
 def _parse_usd_description(description: Any) -> tuple[Any, str | None] | None:

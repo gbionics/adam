@@ -1,5 +1,6 @@
 import abc
 import dataclasses
+import math
 from typing import TYPE_CHECKING
 
 import numpy.typing as npt
@@ -82,10 +83,28 @@ class Limits:
     effort: npt.ArrayLike
     velocity: npt.ArrayLike
 
+    @staticmethod
+    def resolve(limit: "Limits | None", joint_type: str) -> "Limits":
+        """Normalize joint limits, filling defaults when unspecified."""
+        default_limit = math.inf if joint_type == "prismatic" else 2 * math.pi
+        if limit is None:
+            return Limits(
+                lower=-default_limit,
+                upper=default_limit,
+                effort=math.inf,
+                velocity=math.inf,
+            )
+        return Limits(
+            lower=limit.lower,
+            upper=limit.upper,
+            effort=limit.effort,
+            velocity=limit.velocity,
+        )
+
 
 @dataclasses.dataclass
-class Joint(abc.ABC):
-    """Base Joint class. You need to fill at least these fields"""
+class Joint:
+    """Kinematic joint connecting a parent link to a child link."""
 
     math: SpatialMath
     name: str
@@ -95,38 +114,33 @@ class Joint(abc.ABC):
     axis: npt.ArrayLike
     origin: Pose
     limit: Limits
-    idx: int
-    """
-    Abstract base class for all joints.
-    """
+    idx: int | None = None
 
-    @abc.abstractmethod
-    def spatial_transform(self, q: npt.ArrayLike) -> npt.ArrayLike:
-        """
-        Args:
-            q (npt.ArrayLike): joint motion
-
-        Returns:
-            npt.ArrayLike: spatial transform of the joint given q
-        """
-        pass
-
-    @abc.abstractmethod
     def motion_subspace(self) -> npt.ArrayLike:
-        """
-        Returns:
-            npt.ArrayLike: motion subspace of the joint
-        """
+        """Return the 6x1 motion subspace of the joint."""
+        if self.type == "fixed":
+            return self.math.zeros(6, 1)
+        if self.type in ("revolute", "continuous"):
+            z = self.math.zeros(1)
+            return self.math.vertcat(z, z, z, self.axis[0], self.axis[1], self.axis[2])
+        if self.type == "prismatic":
+            z = self.math.zeros(1)
+            return self.math.vertcat(self.axis[0], self.axis[1], self.axis[2], z, z, z)
+        raise ValueError(f"Unsupported joint type: {self.type!r}")
 
-    @abc.abstractmethod
     def homogeneous(self, q: npt.ArrayLike) -> npt.ArrayLike:
-        """
-        Args:
-            q (npt.ArrayLike): joint value
-        Returns:
-            npt.ArrayLike: homogeneous transform given the joint value
-        """
-        pass
+        """Return the parent-to-child homogeneous transform at joint value ``q``."""
+        if self.type == "fixed":
+            return self.math.H_from_Pos_RPY(self.origin.xyz, self.origin.rpy)
+        if self.type in ("revolute", "continuous"):
+            return self.math.H_revolute_joint(
+                self.origin.xyz, self.origin.rpy, self.axis, q
+            )
+        if self.type == "prismatic":
+            return self.math.H_prismatic_joint(
+                self.origin.xyz, self.origin.rpy, self.axis, q
+            )
+        raise ValueError(f"Unsupported joint type: {self.type!r}")
 
 
 @dataclasses.dataclass(frozen=True, slots=True)
@@ -140,31 +154,16 @@ class Inertial:
     @staticmethod
     def zero(math: SpatialMath) -> "Inertial":
         """Returns an Inertial object with zero mass and inertia"""
-        xyz = math.zeros(3)
-        rpy = math.zeros(3)
-        zero_element = math.zeros(1)
         return Inertial(
-            mass=zero_element,
+            mass=math.asarray(0.0),
             inertia=Inertia.zero(math),
-            origin=Pose(xyz=xyz, rpy=rpy),
+            origin=Pose.zero(math),
         )
-
-    def set_mass(self, mass: npt.ArrayLike) -> "Inertial":
-        """Set the mass of the inertial object"""
-        self.mass = mass
-
-    def set_inertia(self, inertia: Inertia) -> "Inertial":
-        """Set the inertia of the inertial object"""
-        self.inertia = inertia
-
-    def set_origin(self, origin: Pose) -> "Inertial":
-        """Set the origin of the inertial object"""
-        self.origin = origin
 
 
 @dataclasses.dataclass
-class Link(abc.ABC):
-    """Base Link class. You need to fill at least these fields"""
+class Link:
+    """Rigid link with inertial, visual, and collision descriptions."""
 
     math: SpatialMath
     name: str
@@ -172,73 +171,56 @@ class Link(abc.ABC):
     inertial: Inertial
     collisions: list
 
-    @abc.abstractmethod
     def spatial_inertia(self) -> npt.ArrayLike:
-        """
-        Returns:
-            npt.ArrayLike: the 6x6 inertia matrix expressed at
-                           the origin of the link (with rotation)
-        """
-        pass
+        """Return the 6x6 spatial inertia matrix expressed at the link origin."""
+        return self.math.spatial_inertia(
+            self.inertial.inertia.matrix,
+            self.inertial.mass,
+            self.inertial.origin.xyz,
+            self.inertial.origin.rpy,
+        )
 
-    @abc.abstractmethod
     def homogeneous(self) -> npt.ArrayLike:
-        """
-        Returns:
-            npt.ArrayLike: the homogeneous transform of the link
-        """
-        pass
+        """Return the homogeneous transform of the link's inertial frame."""
+        return self.math.H_from_Pos_RPY(
+            self.inertial.origin.xyz,
+            self.inertial.origin.rpy,
+        )
+
+
+def partition_links_and_frames(
+    links: list[Link], joints: list[Joint]
+) -> tuple[list[Link], list[Link]]:
+    """Split bodies into real links and massless fixed-joint leaf frames."""
+    parents = {j.parent for j in joints}
+    non_fixed_children = {j.child for j in joints if j.type != "fixed"}
+    real_links: list[Link] = []
+    frames: list[Link] = []
+    for link in links:
+        is_real = (
+            float(link.inertial.mass) != 0.0
+            or link.name in parents
+            or link.name in non_fixed_children
+        )
+        (real_links if is_real else frames).append(link)
+    return real_links, frames
 
 
 @dataclasses.dataclass
 class ModelFactory(abc.ABC):
-    """The abstract class of the model factory.
-
-    The model factory is responsible for creating the model.
-
-    You need to implement all the methods in your concrete implementation
-    """
+    """Abstract factory producing links, frames, and joints for a robot model."""
 
     math: SpatialMath
     name: str
 
     @abc.abstractmethod
-    def build_link(self) -> Link:
-        """build the single link
-        Returns:
-            Link
-        """
-        pass
-
-    @abc.abstractmethod
-    def build_joint(self) -> Joint:
-        """build the single joint
-
-        Returns:
-            Joint
-        """
-        pass
-
-    @abc.abstractmethod
     def get_links(self) -> list[Link]:
-        """
-        Returns:
-            list[Link]: the list of the link
-        """
-        pass
+        """Return the list of links in the model."""
 
     @abc.abstractmethod
     def get_frames(self) -> list[Link]:
-        """
-        Returns:
-            list[Link]: the list of the frames
-        """
-        pass
+        """Return the list of massless leaf frames in the model."""
 
     @abc.abstractmethod
     def get_joints(self) -> list[Joint]:
-        """
-        Returns:
-            list[Joint]: the list of the joints
-        """
-        pass
+        """Return the list of joints in the model."""
