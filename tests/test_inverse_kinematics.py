@@ -68,6 +68,30 @@ def _build_ik_pose(robot_cfg: RobotCfg) -> InverseKinematics:
     return ik
 
 
+def test_inverse_kinematics_reuses_frame_functions_and_tracks_root_changes():
+    model_path = "tests/resources/stickbot.urdf"
+    kd = KinDynComputations(model_path)
+    ik = InverseKinematics(model_path, kd.model.actuated_joints)
+    original = ik.kd.forward_kinematics_fun
+    calls = 0
+
+    def count_function_builds(frame):
+        nonlocal calls
+        calls += 1
+        return original(frame)
+
+    ik.kd.forward_kinematics_fun = count_function_builds
+    ik.add_target_position("l_sole")
+    ik._forward_kinematics_function("l_sole")
+    assert calls == 1
+
+    root = ik.kd.model.tree.root
+    new_root = next(name for name in ik.kd.model.links if name != root)
+    ik.kd.set_root_link(new_root)
+    ik._forward_kinematics_function("l_sole")
+    assert calls == 2
+
+
 @pytest.fixture(scope="module")
 def ik_reference(
     tests_setup,

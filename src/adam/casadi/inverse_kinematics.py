@@ -54,6 +54,7 @@ class InverseKinematics:
             solver_settings (dict[str, ], optional): Settings for the solver. Defaults to None.
         """
         self.kd = KinDynComputations(model_path, joints_list)
+        self._forward_kinematics_functions: dict[tuple[str, str], cs.Function] = {}
         self.ndof = len(joints_list)
         self.joints_list = joints_list
 
@@ -85,6 +86,15 @@ class InverseKinematics:
         self.set_default_joint_limit_constraints()
 
         self.opti.solver("ipopt", solver_settings)
+
+    def _forward_kinematics_function(self, frame: str) -> cs.Function:
+        root = self.kd.model.tree.root
+        key = (root, frame)
+        if key not in self._forward_kinematics_functions:
+            self._forward_kinematics_functions[key] = self.kd.forward_kinematics_fun(
+                frame
+            )
+        return self._forward_kinematics_functions[key]
 
     def get_opti_variables(self) -> dict[str, cs.SX]:
         """Get the optimization variables of the IK solver.
@@ -136,7 +146,7 @@ class InverseKinematics:
         if self.joint_limits_active:
             # Add joint limits as constraints
             for i, joint_name in enumerate(self.joints_list):
-                joint_limit = self.kd.rbdalgos.model.joints[joint_name].limit
+                joint_limit = self.kd.model.joints[joint_name].limit
                 if joint_limit is not None:
                     self.opti.subject_to(
                         self.opti.bounded(
@@ -198,7 +208,7 @@ class InverseKinematics:
 
         p_des = self.opti.parameter(3)
         self.opti.set_value(p_des, np.zeros(3))  # default to origin
-        p_fk = self.kd.forward_kinematics_fun(frame)(
+        p_fk = self._forward_kinematics_function(frame)(
             self.base_transform(), self.joint_pos
         )[:3, 3]
 
@@ -213,7 +223,7 @@ class InverseKinematics:
             weight=weight,
             as_soft_constraint=as_soft_constraint,
             param_pos=p_des,
-            forward_kinematics_function=self.kd.forward_kinematics_fun(frame),
+            forward_kinematics_function=self._forward_kinematics_function(frame),
         )
 
     def add_frames_constraint(
@@ -237,10 +247,10 @@ class InverseKinematics:
         # check that frames are different
         if parent_frame == child_frame:
             raise ValueError("Parent and child frames must be different")
-        H_parent = self.kd.forward_kinematics_fun(parent_frame)(
+        H_parent = self._forward_kinematics_function(parent_frame)(
             self.base_transform(), self.joint_pos
         )
-        H_child = self.kd.forward_kinematics_fun(child_frame)(
+        H_child = self._forward_kinematics_function(child_frame)(
             self.base_transform(), self.joint_pos
         )
         p_parent, p_child = H_parent[:3, 3], H_child[:3, 3]
@@ -333,10 +343,10 @@ class InverseKinematics:
                 f"Adding distance constraint between {frames_list[i]} and {frames_list[i + 1]}"
             )
             frame_i, frame_j = frames_list[i], frames_list[i + 1]
-            p_i = self.kd.forward_kinematics_fun(frame_i)(
+            p_i = self._forward_kinematics_function(frame_i)(
                 self.base_transform(), self.joint_pos
             )[:3, 3]
-            p_j = self.kd.forward_kinematics_fun(frame_j)(
+            p_j = self._forward_kinematics_function(frame_j)(
                 self.base_transform(), self.joint_pos
             )[:3, 3]
             dist_sq = cs.sumsqr(p_i - p_j)
@@ -361,7 +371,7 @@ class InverseKinematics:
 
         R_des = self.opti.parameter(3, 3)
         self.opti.set_value(R_des, np.eye(3))  # default to identity rotation
-        H_fk = self.kd.forward_kinematics_fun(frame)(
+        H_fk = self._forward_kinematics_function(frame)(
             self.base_transform(), self.joint_pos
         )
         R_fk = H_fk[:3, :3]
@@ -380,7 +390,7 @@ class InverseKinematics:
             weight=weight,
             as_soft_constraint=as_soft_constraint,
             param_rot=R_des,
-            forward_kinematics_function=self.kd.forward_kinematics_fun(frame),
+            forward_kinematics_function=self._forward_kinematics_function(frame),
         )
 
     def add_target_pose(
@@ -403,7 +413,7 @@ class InverseKinematics:
         R_des = self.opti.parameter(3, 3)
         self.opti.set_value(p_des, np.zeros(3))  # default to origin
         self.opti.set_value(R_des, np.eye(3))  # default to identity rotation
-        H_fk = self.kd.forward_kinematics_fun(frame)(
+        H_fk = self._forward_kinematics_function(frame)(
             self.base_transform(), self.joint_pos
         )
         p_fk, R_fk = H_fk[:3, 3], H_fk[:3, :3]
@@ -426,7 +436,7 @@ class InverseKinematics:
             as_soft_constraint=as_soft_constraint,
             param_pos=p_des,
             param_rot=R_des,
-            forward_kinematics_function=self.kd.forward_kinematics_fun(frame),
+            forward_kinematics_function=self._forward_kinematics_function(frame),
         )
 
     def add_target(
