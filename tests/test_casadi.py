@@ -20,7 +20,6 @@ def setup_test(tests_setup) -> KinDynComputations | RobotCfg | State:
 
 def test_casadi_uses_single_unified_model_and_algorithms():
     kd = KinDynComputations("tests/resources/stickbot.urdf")
-    assert kd.model is kd.rbdalgos.model
 
     jacobian_dot = kd.jacobian_dot(
         "l_sole",

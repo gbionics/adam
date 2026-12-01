@@ -243,6 +243,39 @@ def test_unnormalized_joint_axis_is_rejected():
         KinDynComputations(urdf, JOINTS)
 
 
+def test_set_root_link_keeps_the_frame_velocity_representation():
+    from adam.numpy import KinDynComputations
+
+    kd = KinDynComputations(URDF, JOINTS)
+    kd.set_frame_velocity_representation(Representations.BODY_FIXED_REPRESENTATION)
+    kd.set_root_link("l3")
+
+    H, q = np.eye(4), np.full(len(JOINTS), 0.3)
+    np.testing.assert_allclose(
+        kd.jacobian("tool", H, q),
+        kd.jacobian("tool", H, q, Representations.BODY_FIXED_REPRESENTATION),
+    )
+
+def test_rounded_joint_axis_gives_rigid_and_consistent_dynamics():
+    """Axes rounded in model files (0.965926 for cos 15 deg) are normalized."""
+    from adam.numpy import KinDynComputations
+
+    urdf = URDF.replace('<axis xyz="0 1 0"/>', '<axis xyz="0.965926 0 0.258819"/>', 1)
+    kd = KinDynComputations(urdf, JOINTS)
+    H, q = np.eye(4), np.full(len(JOINTS), 1.0)
+    nu, qd, tau = np.ones(6), np.ones(len(JOINTS)), np.ones(len(JOINTS))
+
+    for link in kd.model.links:
+        R = np.asarray(kd.forward_kinematics(link, H, q))[:3, :3]
+        np.testing.assert_allclose(R.T @ R, np.eye(3), atol=1e-14)
+
+    M = np.asarray(kd.mass_matrix(H, q))
+    h = np.asarray(kd.bias_force(H, q, nu, qd)).ravel()
+    expected = np.linalg.solve(M, np.concatenate([np.zeros(6), tau]) - h)
+    qdd = np.asarray(kd.aba(H, q, nu, qd, tau)).ravel()
+    np.testing.assert_allclose(qdd, expected, rtol=1e-10, atol=1e-10)
+
+
 # ------------------------------------------------------------ singular pivots
 
 
@@ -395,7 +428,7 @@ def test_tree_reversed_and_joints_chain():
     from adam.numpy import KinDynComputations
 
     kd = KinDynComputations(URDF, JOINTS)
-    model = kd.rbdalgos.model
+    model = kd.model
     forward_names = [node.name for node in model.tree]
     reverse_names = [node.name for node in reversed(model.tree)]
     assert reverse_names == list(reversed(forward_names))

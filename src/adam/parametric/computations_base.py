@@ -64,7 +64,8 @@ class KinDynParametricBase:
             build_visuals=False,
         )
         model = Model.build(factory=nominal_factory, joints_name_list=joints_name_list)
-        self.rbdalgos = RBDAlgorithms(model=model, ops=math.ops)
+        self._model = model
+        self.rbdalgos = RBDAlgorithms(model.to_model_data(math.ops), math.ops)
         self.NDoF = model.NDoF
         self._original_densities = [
             model.links[name].original_density for name in links_name_list
@@ -195,8 +196,8 @@ class KinDynParametricBase:
         return offsets
 
     @property
-    def model(self):
-        return self.rbdalgos.model
+    def model(self) -> Model:
+        return self._model
 
     def set_frame_velocity_representation(
         self, representation: Representations

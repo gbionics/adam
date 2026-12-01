@@ -58,7 +58,8 @@ class KinDynComputationsParametric:
             build_visuals=False,
         )
         model = Model.build(factory=factory, joints_name_list=joints_name_list)
-        self.rbdalgos = RBDAlgorithms(model=model, ops=math.ops)
+        self._model = model
+        self.rbdalgos = RBDAlgorithms(model.to_model_data(math.ops), math.ops)
         self.NDoF = self.rbdalgos.NDoF
         self.g = math.ops.asarray(gravity)
         self.f_opts = default_f_opts() if f_opts is None else f_opts
@@ -70,8 +71,8 @@ class KinDynComputationsParametric:
             )
 
     @property
-    def model(self):
-        return self.rbdalgos.model
+    def model(self) -> Model:
+        return self._model
 
     def set_frame_velocity_representation(
         self, representation: Representations
@@ -229,7 +230,7 @@ class KinDynComputationsParametric:
 
     def get_original_densities(self) -> list[float]:
         """Returns the original densities of the parametric links."""
-        model = self.rbdalgos.model
+        model = self._model
         densities = []
         for name in self.links_name_list:
             link = model.links[name]

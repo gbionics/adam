@@ -38,7 +38,7 @@ def kindyn():
 
 def test_sites_appear_as_frames(kindyn):
     """Sites should be discovered as frames in the model."""
-    frame_names = set(kindyn.rbdalgos.model.frames.keys())
+    frame_names = set(kindyn.model.frames.keys())
     assert "base_site" in frame_names
     assert "tip" in frame_names
     assert "mid" in frame_names
@@ -82,7 +82,7 @@ def test_site_fk_moves_with_joint(kindyn):
 
 def test_site_does_not_appear_as_link(kindyn):
     """Sites should not appear in links (they are frames, not links)."""
-    link_names = set(kindyn.rbdalgos.model.links.keys())
+    link_names = set(kindyn.model.links.keys())
     assert "tip" not in link_names
     assert "mid" not in link_names
     assert "base_site" not in link_names

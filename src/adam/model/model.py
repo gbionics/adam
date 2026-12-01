@@ -238,7 +238,7 @@ class Model:
                 for p, prev in zip(parent_in_level, levels)
             ),
             dof_of_node=dof_of_node,
-            node_of_dof=_node_of_dof(dof_of_node, self.NDoF),
+            node_of_dof=_node_of_dof(dof_of_node, self.actuated_joints),
             dof_chain=_dof_chain(parent, dof_of_node, self.NDoF),
             origin=_pack_array([_joint_origin(n.parent_arc) for n in nodes], ops),
             S=np.stack([_motion_subspace(n.parent_arc) for n in nodes]),
@@ -323,10 +323,15 @@ def _one_hot(rows: np.ndarray, num_rows: int) -> np.ndarray:
     return matrix
 
 
-def _node_of_dof(dof_of_node: np.ndarray, num_dofs: int) -> np.ndarray:
-    node_of_dof = np.full(num_dofs, NO_DOF, dtype=np.int64)
+def _node_of_dof(dof_of_node: np.ndarray, actuated_joints: list[str]) -> np.ndarray:
+    node_of_dof = np.full(len(actuated_joints), NO_DOF, dtype=np.int64)
     actuated = np.flatnonzero(dof_of_node != NO_DOF)
     node_of_dof[dof_of_node[actuated]] = actuated
+    missing = [actuated_joints[dof] for dof in np.flatnonzero(node_of_dof == NO_DOF)]
+    if missing:
+        raise ValueError(
+            f"Joints of `joints_name_list` not part of the kinematic tree: {missing}"
+        )
     return node_of_dof
 
 

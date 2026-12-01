@@ -39,16 +39,21 @@ class KinDynBase(KinDynFactoryMixin):
         gravity,
         ops,
     ) -> None:
+        self._ops = ops
         self._factory = build_model_factory(description=description)
-        model = Model.build(
+        self._model = Model.build(
             factory=self._factory,
             joints_name_list=joints_name_list,
             root_link=root_link,
         )
-        self._joints_name_list = model.actuated_joints
-        self.rbdalgos = RBDAlgorithms(model=model, ops=ops)
-        self.NDoF = model.NDoF
+        self.rbdalgos = RBDAlgorithms(self._model.to_model_data(ops), ops)
+        self.NDoF = self._model.NDoF
         self.g = ops.asarray(gravity)
+
+    @property
+    def model(self) -> Model:
+        """The robot :class:`~adam.model.Model` rooted at the current floating base."""
+        return self._model
 
     def set_frame_velocity_representation(
         self, representation: Representations
@@ -66,13 +71,17 @@ class KinDynBase(KinDynFactoryMixin):
         Args:
             root_link (str): name of the link to use as the new floating base.
         """
-        model = Model.build(
+        self._model = Model.build(
             factory=self._factory,
-            joints_name_list=self._joints_name_list,
+            joints_name_list=self._model.actuated_joints,
             root_link=root_link,
         )
-        self.rbdalgos.set_root_link(model)
-        self.NDoF = model.NDoF
+        self.rbdalgos = RBDAlgorithms(
+            self._model.to_model_data(self._ops),
+            self._ops,
+            self.rbdalgos.frame_velocity_representation,
+        )
+        self.NDoF = self._model.NDoF
 
     def mass_matrix(self, base_transform, joint_positions, representation=None):
         """Returns the Mass Matrix computed with the CRBA

@@ -18,20 +18,22 @@ class ParametricJoint(Joint):
         parent_link: ParametricLink,
         idx: Union[int, None] = None,
     ) -> None:
+        # modify() builds the origin before the dataclass fields are set
         self.math = math
-        self.name = joint.name
-        self.parent = parent_link.name
         self.parent_parametric = parent_link
-        self.child = joint.child
-        self.type = joint.joint_type
-        self.axis = None if joint.axis is None else self.math.asarray(joint.axis)
-        self.limit = Limits.resolve(joint.limit, self.type)
-        self.idx = idx
         self.joint = joint
-        self.offset = self.parent_parametric.compute_joint_offset(
-            joint, self.parent_parametric.link_offset
+        self.offset = parent_link.compute_joint_offset(joint, parent_link.link_offset)
+        super().__init__(
+            math=math,
+            name=joint.name,
+            parent=parent_link.name,
+            child=joint.child,
+            type=joint.joint_type,
+            axis=None if joint.axis is None else math.asarray(joint.axis),
+            origin=self.modify(parent_link.link_offset),
+            limit=Limits.resolve(joint.limit, joint.joint_type),
+            idx=idx,
         )
-        self.origin = self.modify(self.parent_parametric.link_offset)
 
     def modify(self, parent_joint_offset: npt.ArrayLike) -> Pose:
         """Return the joint origin parametrized w.r.t. the parent link dimensions."""

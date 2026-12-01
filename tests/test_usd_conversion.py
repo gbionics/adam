@@ -48,12 +48,12 @@ def test_model_to_usd(setup_test):
     kd_urdf, kd_usd, _robot_cfg, state = setup_test
 
     assert kd_urdf.NDoF == kd_usd.NDoF
-    assert set(kd_urdf.rbdalgos.model.links) == set(kd_usd.rbdalgos.model.links)
+    assert set(kd_urdf.model.links) == set(kd_usd.model.links)
 
     H_base = state.H
     q = state.joints_pos
 
-    links = list(kd_urdf.rbdalgos.model.links.keys())
+    links = list(kd_urdf.model.links.keys())
     for frame in links[: min(5, len(links))]:
         fk_urdf = kd_urdf.forward_kinematics(frame, H_base, q)
         fk_usd = kd_usd.forward_kinematics(frame, H_base, q)

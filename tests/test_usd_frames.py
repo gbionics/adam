@@ -67,7 +67,7 @@ def kindyn(tmp_path_factory):
 
 def test_xform_frames_appear_as_frames(kindyn):
     """Child Xform prims should appear as frames in the model."""
-    frame_names = set(kindyn.rbdalgos.model.frames.keys())
+    frame_names = set(kindyn.model.frames.keys())
     assert "tip" in frame_names
     assert "sensor_frame" in frame_names
 
@@ -103,6 +103,6 @@ def test_xform_frame_fk_moves_with_joint(kindyn):
 
 def test_xform_frame_not_in_links(kindyn):
     """Child Xform frames should not appear as links."""
-    link_names = set(kindyn.rbdalgos.model.links.keys())
+    link_names = set(kindyn.model.links.keys())
     assert "tip" not in link_names
     assert "sensor_frame" not in link_names

@@ -14,7 +14,7 @@ def setup_test(tests_setup) -> KinDynComputations | RobotCfg | State:
         pytest.skip("root link parametrization tested in numpy and casadi only")
     adam_kin_dyn = KinDynComputations(robot_cfg.model_path, robot_cfg.joints_name_list)
     adam_kin_dyn.set_frame_velocity_representation(robot_cfg.velocity_representation)
-    robot_cfg.kin_dyn.loadRobotModel(to_idyntree_model(adam_kin_dyn.rbdalgos.model))
+    robot_cfg.kin_dyn.loadRobotModel(to_idyntree_model(adam_kin_dyn.model))
     idyn_function_values = compute_idyntree_values(robot_cfg.kin_dyn, state)
     robot_cfg.idyn_function_values = idyn_function_values
     return adam_kin_dyn, robot_cfg, state

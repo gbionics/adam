@@ -3,8 +3,10 @@ import dataclasses
 import math
 from typing import TYPE_CHECKING
 
+import numpy as np
 import numpy.typing as npt
 
+from adam.core.backends import to_numpy
 from adam.core.spatial_math import SpatialMath
 
 if TYPE_CHECKING:
@@ -102,6 +104,10 @@ class Limits:
         )
 
 
+ACTUATED_JOINT_TYPES = ("revolute", "continuous", "prismatic")
+AXIS_TOLERANCE = 1e-6  # accepted deviation of a joint axis from unit length
+
+
 @dataclasses.dataclass
 class Joint:
     """Kinematic joint connecting a parent link to a child link."""
@@ -115,6 +121,20 @@ class Joint:
     origin: Pose
     limit: Limits
     idx: int | None = None
+
+    def __post_init__(self) -> None:
+        if self.type in ACTUATED_JOINT_TYPES and self.axis is not None:
+            self.axis = self._unit_axis()
+
+    def _unit_axis(self) -> npt.ArrayLike:
+        norm = float(np.linalg.norm(to_numpy(self.axis)))
+        if abs(norm - 1.0) > AXIS_TOLERANCE:
+            raise ValueError(
+                f"Joint '{self.name}' axis must be a unit vector (norm is {norm:.6g})."
+            )
+        # Model files round axes (e.g. 0.965926 for cos 15 deg), but the joint rotation
+        # is orthogonal only for a unit axis, and the algorithms invert it by transposing.
+        return self.axis / norm
 
     def motion_subspace(self) -> npt.ArrayLike:
         """Return the 6x1 motion subspace of the joint."""

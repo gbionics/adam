@@ -126,7 +126,7 @@ def _joint_permutation(
         for j_id in range(model.njnt)
         if model.jnt_type[j_id] != mujoco.mjtJoint.mjJNT_FREE
     ]
-    adam_joint_names = kd.rbdalgos.model.actuated_joints
+    adam_joint_names = kd.model.actuated_joints
     perm = [mj_joint_names.index(name) for name in adam_joint_names]
     return np.eye(len(mj_joint_names))[:, perm], mj_joint_names, adam_joint_names
 

@@ -26,7 +26,7 @@ import numpy as np
 from adam.core.backends import _Ops
 from adam.core.constants import Representations
 from adam.core.spatial_math import SpatialAlgebra
-from adam.model.model import NO_DOF, FrameAttachment, Model, ModelData
+from adam.model.model import NO_DOF, FrameAttachment, ModelData
 
 
 @dataclass(frozen=True)
@@ -51,42 +51,30 @@ class _Pivot:
 class RBDAlgorithms:
     """Rigid-body kinematics and dynamics algorithms for a floating-base kinematic tree."""
 
-    def __init__(self, model: Model, ops: _Ops) -> None:
+    def __init__(
+        self,
+        data: ModelData,
+        ops: _Ops,
+        frame_velocity_representation: Representations = Representations.MIXED_REPRESENTATION,
+    ) -> None:
         """
         Args:
-            model (Model): kinematic and inertial model of the robot.
+            data (ModelData): model arrays from :meth:`~adam.model.Model.to_model_data`,
+                built with the same ``ops``.
             ops (_Ops): backend array ops the algorithms run on.
+            frame_velocity_representation (Representations): default representation of the
+                frame velocities, used when a call passes ``representation=None``.
         """
         self.ops = ops
         self.spatial = SpatialAlgebra(ops)
-        self._eye6 = self.ops.const(np.eye(6))
-        self.frame_velocity_representation = Representations.MIXED_REPRESENTATION
-        self.set_root_link(model)
-
-    def set_frame_velocity_representation(
-        self, representation: Representations
-    ) -> None:
-        """Sets the default frame velocity representation."""
-        self.frame_velocity_representation = representation
-
-    def _compute_com_weight(self, mass, total_mass):
-        if self.ops.eager and float(total_mass) == 0.0:
-            return self.ops.zeros(mass.shape)
-        return mass / self.ops.asarray(total_mass).reshape(())
-
-    def set_root_link(self, model: Model) -> None:
-        """Rebinds the algorithms to a re-rooted (or updated) :class:`Model`."""
-        data = model.to_model_data(self.ops)
-        _check_joint_model(model, data)
-
-        self.model = model
-        self.NDoF = model.NDoF
-        self.root_link = model.tree.root
+        self.frame_velocity_representation = frame_velocity_representation
+        self.NDoF = data.num_dofs
         self._data = data
-        self._joints = _JointTransforms(data, self.ops)
+        self._joints = _JointTransforms(data, ops)
 
-        const, index = self.ops.const, self.ops.index
+        const, index = ops.const, ops.index
         chain = data.dof_chain[data.node_of_dof]  # (n, n): DoF j moves joint i
+        self._eye6 = const(np.eye(6))
         self._S = const(data.S)
         self._inertia = data.inertia
         self._com = data.com
@@ -103,6 +91,17 @@ class RBDAlgorithms:
             name: self._frame_on_path(attachment)
             for name, attachment in data.frames.items()
         }
+
+    def set_frame_velocity_representation(
+        self, representation: Representations
+    ) -> None:
+        """Sets the default frame velocity representation."""
+        self.frame_velocity_representation = representation
+
+    def _compute_com_weight(self, mass, total_mass):
+        if self.ops.eager and float(total_mass) == 0.0:
+            return self.ops.zeros(mass.shape)
+        return mass / self.ops.asarray(total_mass).reshape(())
 
     def with_parameters(
         self,
@@ -787,26 +786,3 @@ class _JointTransforms:
         p = w_cross_v - rotated + theta[..., None] * self._axial[nodes]
         p = self.ops.matmul(R0, p[..., None])[..., 0] + self._p0[nodes]
         return self.ops.matmul(R0, R), p
-
-
-def _check_joint_model(
-    model: Model, data: ModelData, *, axis_tol: float = 1e-6
-) -> None:
-    """Validate that every actuated joint is in the tree and has a unit axis."""
-    missing = np.flatnonzero(data.node_of_dof == NO_DOF)
-    if missing.size:
-        raise ValueError(
-            "Some joints of `joints_name_list` are not part of the kinematic tree: "
-            f"DoF indices {missing.tolist()}"
-        )
-    graph = model.tree.graph
-    for i, name in enumerate(data.names):
-        if data.dof_of_node[i] == NO_DOF:
-            continue
-        v, w = data.S[i, :3], data.S[i, 3:]
-        norm = np.linalg.norm(w if w.any() else v)
-        if abs(norm - 1.0) > axis_tol:
-            joint = graph[name].parent_arc
-            raise ValueError(
-                f"Joint '{joint.name}' axis must be a unit vector (norm is {norm:.6g})."
-            )

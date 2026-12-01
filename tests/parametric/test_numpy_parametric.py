@@ -213,7 +213,6 @@ def test_parametric_api_parity(setup_test):
     from adam.core.constants import Representations
 
     adam_kin_dyn, robot_cfg, state, original_density, original_length = setup_test
-    assert adam_kin_dyn.model is adam_kin_dyn.rbdalgos.model
 
     scaled_length = np.asarray(original_length) * 1.15
     scaled_density = np.asarray(original_density) * 0.9

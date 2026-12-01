@@ -101,10 +101,10 @@ def ik_reference(
     kd = KinDynComputations(robot_cfg.model_path, robot_cfg.joints_name_list)
 
     lower = np.array(
-        [kd.rbdalgos.model.joints[j].limit.lower for j in robot_cfg.joints_name_list]
+        [kd.model.joints[j].limit.lower for j in robot_cfg.joints_name_list]
     )
     upper = np.array(
-        [kd.rbdalgos.model.joints[j].limit.upper for j in robot_cfg.joints_name_list]
+        [kd.model.joints[j].limit.upper for j in robot_cfg.joints_name_list]
     )
     q_ref = np.clip(state.joints_pos, lower, upper)
     H_ref = state.H  # base pose from tests_setup

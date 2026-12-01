@@ -269,7 +269,7 @@ fast_aba = torch.compile(kinDyn.aba, mode="reduce-overhead")
 ```
 
 - `aba(..., check_singular=True)` raises `LinAlgError` when a joint has zero articulated inertia. It is opt-in on PyTorch/JAX because it needs a host synchronization (NumPy always checks); without it a singular pivot yields `inf`/`NaN`.
-- Joint axes must be unit vectors; other axes are rejected when the model is built.
+- Joint axes must be unit vectors: axes rounded in the model file (within `1e-6`) are normalized, larger deviations are rejected when the model is built.
 - JAX runs float32 matmuls at the highest precision to avoid TensorFloat-32 errors on GPU.
 - `benchmarks/benchmark_dynamics.py` measures the algorithms (`--compile reduce-overhead` for the compiled PyTorch path).
 

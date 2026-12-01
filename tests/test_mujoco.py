@@ -76,7 +76,7 @@ def _joint_permutation(
         for j_id in range(model.njnt)
         if model.jnt_type[j_id] != mujoco.mjtJoint.mjJNT_FREE
     ]
-    adam_joint_names = kd.rbdalgos.model.actuated_joints
+    adam_joint_names = kd.model.actuated_joints
     perm = [mj_joint_names.index(name) for name in adam_joint_names]
     P = np.eye(len(mj_joint_names))[:, perm]
     # TODO: the P in this test is an identity matrix. The actuated joints and the MuJoCo joints are the same and in the same order. The cases in which this is not true should be handled by the user.
@@ -202,7 +202,7 @@ def test_forward_kinematics(mujoco_setup):
     base_transform = mujoco_setup["base_transform"]
     q_joints = mujoco_setup["q_joints"]
 
-    for link_name in kd.rbdalgos.model.links:
+    for link_name in kd.model.links:
         body_id = mujoco.mj_name2id(model, mujoco.mjtObj.mjOBJ_BODY, link_name)
         if body_id < 0:
             pytest.skip(f"Missing body {link_name} in mujoco model")
@@ -225,7 +225,7 @@ def test_jacobian(mujoco_setup):
     C = mujoco_setup["base_transform_matrix"]
     P = mujoco_setup["joint_permutation"]
 
-    for link_name in kd.rbdalgos.model.links:
+    for link_name in kd.model.links:
         body_id = mujoco.mj_name2id(model, mujoco.mjtObj.mjOBJ_BODY, link_name)
         if body_id < 0:
             pytest.skip(f"{DESCRIPTION_NAME} missing body {link_name} in mujoco model")
