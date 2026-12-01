@@ -322,7 +322,10 @@ class KinDynBase(KinDynFactoryMixin):
             base_velocity: The base velocity
             joint_velocities: The joint velocities
             joint_torques: The joint torques
-            external_wrenches (dict, optional): wrenches applied to the robot, by frame name.
+            external_wrenches (dict, optional): 6D wrenches ``[force; torque]`` applied at
+                the named frames. Each wrench is the dual of the frame velocity in
+                ``representation``: body-fixed is in frame coordinates, mixed is at the frame
+                origin with world orientation, inertial-fixed is in the world frame.
             representation (Representations, optional): overrides the default representation
             check_singular (bool, optional): raise ``LinAlgError`` when a joint has zero
                 articulated inertia. Needs concrete values (not traceable, forces a host sync

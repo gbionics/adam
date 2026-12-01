@@ -36,6 +36,7 @@ class _Frame:
     S: Any  # (d, 6) motion subspaces of the path nodes
     dof_columns: Any  # (d, n) one where path node k carries DoF j
     joint_dofs: tuple[int, ...]
+    node_selector: Any  # (N, 1) one at the node the frame is attached to
 
 
 @dataclass(frozen=True)
@@ -139,6 +140,9 @@ class RBDAlgorithms:
             S=self.ops.const(self._data.S[path]),
             dof_columns=self.ops.const(dofs[:, None] == np.arange(self._data.num_dofs)),
             joint_dofs=tuple(int(dof) for dof in dofs),
+            node_selector=self.ops.const(
+                np.arange(len(self._data.names))[:, None] == attachment.node
+            ),
         )
 
     @property
@@ -434,18 +438,19 @@ class RBDAlgorithms:
             g,
         )
         rep = self._rep(representation)
-        external = self._external_generalized_force(external_wrenches or {}, H, q, rep)
         B_X_C, C_X_B = self._to_body(H, rep), self._from_body(H, rep)
         nu_b = self.mv(B_X_C, nu)
 
         X = self.spatial.motion_transform_inverse(*self._joints.poses(q))
         v, c = self._velocities(X, nu_b, qd)
-        tau_nodes = self._joints.node_values(tau + external[..., 6:])
+        tau_nodes = self._joints.node_values(tau)
+        # Initial bias force: velocity product minus the external force on each body.
         bias = self._velocity_product_force(v)
+        if external_wrenches:
+            bias = bias - self._external_body_forces(external_wrenches, H, q, rep)
         IA, pA, pivots = self._articulated_bodies(X, c, bias, tau_nodes, check_singular)
 
-        base_wrench = self.mv(self.ops.swap(C_X_B), external[..., :6])
-        free_base_acc = self.ops.solve(IA, (base_wrench - pA)[..., None])[..., 0]
+        free_base_acc = self.ops.solve(IA, -pA[..., None])[..., 0]
         joint_acc = self._joint_accelerations(X, c, free_base_acc, pivots)
         # Joint accelerations are gravity-free: gravity only shifts the base acceleration.
         base_acc = free_base_acc + self.mv(
@@ -660,12 +665,22 @@ class RBDAlgorithms:
         )
         return acceleration + self.ops.cat([linear, self.ops.zeros(linear.shape)], -1)
 
-    def _external_generalized_force(self, wrenches: dict, H, q, rep: Representations):
-        """``sum J^T w`` over the external wrenches, (..., 6 + n)."""
-        total = self.ops.zeros(tuple(q.shape[:-1]) + (6 + self._data.num_dofs,))
-        for frame, wrench in wrenches.items():
-            J = self._jacobian(frame, H, q, rep)
-            total = total + self.mv(self.ops.swap(J), self.ops.asarray(wrench))
+    def _external_body_forces(self, wrenches: dict, H, q, rep: Representations):
+        """External wrenches as spatial forces on their tree nodes, in node coordinates, (..., N, 6).
+
+        A wrench is the dual of its frame velocity in ``rep``, so ``C_X_L^T w`` is the force in
+        frame coordinates; the transpose of the node-to-frame motion transform then moves it
+        onto the node the frame is rigidly attached to.
+        """
+        total = self.ops.zeros(tuple(q.shape[:-1]) + (len(self._data.names), 6))
+        for name, wrench in wrenches.items():
+            frame = self._frame(name)
+            T = self._frame_pose(frame, self._path_poses(frame, q))
+            C_X_L = self._from_body(self.mm(H, T), rep)
+            frame_force = self.mv(self.ops.swap(C_X_L), self.ops.asarray(wrench))
+            L_X_node = self.spatial.adjoint_inverse(frame.offset)
+            node_force = self.mv(self.ops.swap(L_X_node), frame_force)
+            total = total + frame.node_selector * node_force[..., None, :]
         return total
 
     def _articulated_bodies(self, X, c, bias, tau_nodes, check_singular: bool):
