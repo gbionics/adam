@@ -600,3 +600,19 @@ def test_fun_representation_override():
         ).full(),
         atol=1e-10,
     )
+
+
+def test_spatial_math_stack_follows_numpy_semantics():
+    from adam.casadi.casadi_like import SpatialMath
+
+    math = SpatialMath()
+    x, y = cs.SX.sym("x", 3), cs.SX.sym("y", 3)
+    x_val, y_val = np.array([1.0, 2.0, 3.0]), np.array([4.0, 5.0, 6.0])
+
+    def evaluate(expr):
+        return np.array(cs.Function("f", [x, y], [expr])(x_val, y_val))
+
+    expected = np.stack([x_val, y_val])
+    np.testing.assert_allclose(evaluate(math.stack([x, y])), expected)
+    np.testing.assert_allclose(evaluate(math.stack([x, y], axis=1)), expected.T)
+    assert math.concatenate([x, y]).shape == (6, 1)

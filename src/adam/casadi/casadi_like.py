@@ -78,9 +78,6 @@ class SpatialMath(_SpatialMath):
     def vertcat(self, *x):
         return cs.vertcat(*[self.asarray(xi) for xi in x])
 
-    def stack(self, x, axis: int = 0):
-        return self.concatenate(x, axis)
-
     def concatenate(self, x, axis: int = 0):
         # Vectors enter as 1-D arrays, so concatenate the 2-D CasADi matrices directly.
         arrs = [self.asarray(xi) for xi in x]
