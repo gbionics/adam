@@ -128,6 +128,10 @@ class Joint:
             return self.math.vertcat(self.axis[0], self.axis[1], self.axis[2], z, z, z)
         raise ValueError(f"Unsupported joint type: {self.type!r}")
 
+    def origin_transform(self) -> npt.ArrayLike:
+        """Return the parent-to-child homogeneous transform at ``q = 0``."""
+        return self.math.H_from_Pos_RPY(self.origin.xyz, self.origin.rpy)
+
     def homogeneous(self, q: npt.ArrayLike) -> npt.ArrayLike:
         """Return the parent-to-child homogeneous transform at joint value ``q``."""
         if self.type == "fixed":

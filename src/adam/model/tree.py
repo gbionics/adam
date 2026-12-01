@@ -32,12 +32,13 @@ class ReversedJoint(Joint):
         self.limit = original.limit
         self.idx = original.idx
         self.original = original
-        # H(0) = H_from_Pos_RPY(origin.xyz, origin.rpy) for all joint types
-        # (revolute/prismatic offset and fixed transform coincide at q=0).
-        H0 = original.math.H_from_Pos_RPY(original.origin.xyz, original.origin.rpy)
-        S_orig = original.motion_subspace()
-        adj_H0 = original.math.adjoint(H0)
-        self._motion_subspace = -original.math.mtimes(adj_H0, S_orig)
+        adj_H0 = original.math.adjoint(original.origin_transform())
+        self._motion_subspace = -original.math.mtimes(
+            adj_H0, original.motion_subspace()
+        )
+
+    def origin_transform(self) -> npt.ArrayLike:
+        return self.math.homogeneous_inverse(self.original.origin_transform())
 
     def homogeneous(self, q: npt.ArrayLike) -> npt.ArrayLike:
         return self.math.homogeneous_inverse(self.original.homogeneous(q))

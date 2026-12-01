@@ -295,9 +295,7 @@ def _extract_com(homogeneous, ops):
 
 
 def _joint_origin(joint: Joint | None):
-    if joint is None:
-        return np.eye(4)
-    return joint.homogeneous(joint.math.asarray(0.0))
+    return np.eye(4) if joint is None else joint.origin_transform()
 
 
 def _level_order(graph, root: str) -> list[list[str]]:
