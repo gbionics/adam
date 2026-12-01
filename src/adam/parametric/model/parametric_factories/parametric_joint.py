@@ -87,9 +87,8 @@ class ParametricJoint(Joint):
         if modified.xyz[2] < 0:
             modified.xyz[2] = -length + parent_joint_offset - self.offset
         else:
-            vo = self.parent_parametric.inertial.origin.xyz[2].array
+            vo = self.parent_parametric.inertial.origin.xyz[2]
             modified.xyz[2] = vo + length / 2 - self.offset
-        # Return a Pose built with the backend math so xyz/rpy are ArrayLike
         return Pose.build(modified.xyz, modified.rpy, self.math)
 
     def homogeneous(self, q: npt.ArrayLike) -> npt.ArrayLike:

@@ -1,6 +1,5 @@
 # Copyright (C) Istituto Italiano di Tecnologia (IIT). All rights reserved.
 
-import numpy as np
 import torch
 
 from adam.core.backends import TorchOps
@@ -14,23 +13,23 @@ class KinDynComputations(KinDynBase):
         self,
         urdfstring: str,
         joints_name_list: list = None,
-        device: torch.device = (
-            torch.device("cuda") if torch.cuda.is_available() else torch.device("cpu")
-        ),
+        device: torch.device | None = None,
         dtype: torch.dtype = torch.float32,
         root_link: str = None,
-        gravity: torch.Tensor | np.ndarray = np.array(DEFAULT_GRAVITY),
+        gravity=DEFAULT_GRAVITY,
     ) -> None:
         """
         Args:
             urdfstring (str): path/string of a URDF or a MuJoCo MjModel.
                 NOTE: The parameter name `urdfstring` is deprecated and will be renamed to `model` in a future release.
             joints_name_list (list): list of the actuated joints
-            device (torch.device): device of the returned tensors
+            device (torch.device, optional): device of the returned tensors. Defaults to CUDA if available, else CPU.
             dtype (torch.dtype): floating point type of the returned tensors
             root_link (str, optional): the link to use as the floating base.
                 When ``None`` the link with no parent in the URDF is used.
         """
+        if device is None:
+            device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
         super().__init__(
             urdfstring,
             joints_name_list,

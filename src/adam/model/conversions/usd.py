@@ -6,7 +6,7 @@ from typing import Any
 import numpy as np
 from scipy.spatial.transform import Rotation as R
 
-from adam.core.spatial_math import ArrayLike
+from adam.core.backends import to_numpy
 from adam.model.model import Model
 from adam.model.std_factories.std_model import URDFModelFactory
 from adam.model.visuals import (
@@ -20,13 +20,8 @@ from adam.model.visuals import (
 from adam.numpy.numpy_like import SpatialMath
 
 
-def _to_numpy(x: Any) -> np.ndarray:
-    val = x.array if isinstance(x, ArrayLike) else x
-    return np.asarray(val, dtype=float)
-
-
 def _to_float(x: Any) -> float:
-    return float(_to_numpy(x).reshape(-1)[0])
+    return float(to_numpy(x).flat[0])
 
 
 def _axis_to_usd_token(axis: np.ndarray, tol: float = 1e-5) -> str:
@@ -220,8 +215,8 @@ def _author_link_visuals(
             Tf=Tf,
         )
         visual_path = f"{visuals_scope_path}/{visual_name}"
-        translation = _to_numpy(visual.origin.xyz).reshape(-1)
-        rpy = _to_numpy(visual.origin.rpy).reshape(-1)
+        translation = to_numpy(visual.origin.xyz).reshape(-1)
+        rpy = to_numpy(visual.origin.rpy).reshape(-1)
         quat_wxyz = R.from_euler("xyz", rpy).as_quat(scalar_first=True)
         scale = None
 
@@ -345,13 +340,13 @@ def model_to_usd_stage(
         # ADAM stores the rotational inertia in the inertial frame described by
         # link.inertial.origin, while USD principalAxes is defined from the link
         # frame. Rotate the tensor into the link frame before diagonalizing it.
-        inertial_rpy = _to_numpy(link.inertial.origin.rpy).reshape(-1)
+        inertial_rpy = to_numpy(link.inertial.origin.rpy).reshape(-1)
         R_link_from_inertial = R.from_euler("xyz", inertial_rpy).as_matrix()
         I_link = R_link_from_inertial @ I_inertial @ R_link_from_inertial.T
 
         principal_vals, principal_quat = _inertia_to_principal_axes(I_link)
 
-        com_xyz = _to_numpy(link.inertial.origin.xyz).reshape(-1)
+        com_xyz = to_numpy(link.inertial.origin.xyz).reshape(-1)
         mass_api.CreateCenterOfMassAttr(
             Gf.Vec3f(float(com_xyz[0]), float(com_xyz[1]), float(com_xyz[2]))
         )
@@ -389,7 +384,7 @@ def model_to_usd_stage(
         joint_path = f"{joints_scope_path}/{joint.name}"
         if joint.type in {"revolute", "continuous"}:
             joint_prim = UsdPhysics.RevoluteJoint.Define(stage, joint_path)
-            axis = _to_numpy(joint.axis).reshape(-1)
+            axis = to_numpy(joint.axis).reshape(-1)
             _write_joint_axis(joint_prim, axis, Sdf, Gf)
             if (
                 joint.limit is not None
@@ -405,7 +400,7 @@ def model_to_usd_stage(
                 )
         elif joint.type == "prismatic":
             joint_prim = UsdPhysics.PrismaticJoint.Define(stage, joint_path)
-            axis = _to_numpy(joint.axis).reshape(-1)
+            axis = to_numpy(joint.axis).reshape(-1)
             _write_joint_axis(joint_prim, axis, Sdf, Gf)
             if (
                 joint.limit is not None
@@ -423,8 +418,8 @@ def model_to_usd_stage(
         joint_prim.CreateBody0Rel().SetTargets([link_paths[joint.parent]])
         joint_prim.CreateBody1Rel().SetTargets([link_paths[joint.child]])
 
-        xyz = _to_numpy(joint.origin.xyz).reshape(-1)
-        rpy = _to_numpy(joint.origin.rpy).reshape(-1)
+        xyz = to_numpy(joint.origin.xyz).reshape(-1)
+        rpy = to_numpy(joint.origin.rpy).reshape(-1)
         quat_wxyz = R.from_euler("xyz", rpy).as_quat(scalar_first=True)
 
         joint_prim.CreateLocalPos0Attr(

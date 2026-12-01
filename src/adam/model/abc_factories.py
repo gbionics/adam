@@ -140,9 +140,9 @@ class Inertial:
     @staticmethod
     def zero(math: SpatialMath) -> "Inertial":
         """Returns an Inertial object with zero mass and inertia"""
-        xyz = math.factory.zeros(3)
-        rpy = math.factory.zeros(3)
-        zero_element = math.factory.zeros(1)
+        xyz = math.zeros(3)
+        rpy = math.zeros(3)
+        zero_element = math.zeros(1)
         return Inertial(
             mass=zero_element,
             inertia=Inertia.zero(math),

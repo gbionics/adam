@@ -22,8 +22,9 @@ from typing import Any, Callable
 
 import numpy as np
 
-from adam.core.backends import _Ops, ops_from_math
+from adam.core.backends import _Ops
 from adam.core.constants import Representations
+from adam.core.spatial_math import SpatialAlgebra
 from adam.model.model import NO_DOF, FrameAttachment, Model, ModelData
 
 
@@ -54,9 +55,14 @@ class RBDAlgorithms:
             model (Model): kinematic and inertial model of the robot.
             math: backend array ops (``_Ops``) or ``SpatialMath`` instance.
         """
-        self.ops = ops_from_math(math)
-        self.math = math if not isinstance(math, _Ops) else None
-        self.spatial = _SpatialAlgebra(self.ops)
+        if isinstance(math, _Ops):
+            self.ops = math
+            self.math = None
+            self.spatial = SpatialAlgebra(math)
+        else:
+            self.ops = math.ops
+            self.math = math
+            self.spatial = math.algebra
         self._eye6 = self.ops.const(np.eye(6))
         self.frame_velocity_representation = Representations.MIXED_REPRESENTATION
         self.set_root_link(model)
@@ -104,9 +110,7 @@ class RBDAlgorithms:
             path=self.ops.index(path),
             offset=attachment.offset,
             S=self.ops.const(self._data.S[path]),
-            dof_columns=self.ops.const(
-                dofs[:, None] == np.arange(self._data.num_dofs)
-            ),
+            dof_columns=self.ops.const(dofs[:, None] == np.arange(self._data.num_dofs)),
             joint_dofs=tuple(int(dof) for dof in dofs),
         )
 
@@ -382,7 +386,7 @@ class RBDAlgorithms:
 
     def get_total_mass(self):
         """Returns the total mass of the robot."""
-        return self._total_mass
+        return self.ops.output(self._total_mass)
 
     # ---------------------------------------------------------------- boundary
     def mm(self, a, b):
@@ -651,120 +655,6 @@ class RBDAlgorithms:
         return self.mv(C_X_B, acc_b) + self.mv(X_dot, nu_b)
 
 
-def _skew_matrix(w: np.ndarray) -> np.ndarray:
-    """NumPy ``skew(w)`` for vectors ``w`` of shape (..., 3)."""
-    x, y, z = np.moveaxis(w, -1, 0)
-    zero = np.zeros_like(x)
-    rows = [zero, -z, y, z, zero, -x, -y, x, zero]
-    return np.stack(rows, -1).reshape(w.shape[:-1] + (3, 3))
-
-
-def _cross_product_bases() -> tuple[np.ndarray, np.ndarray, np.ndarray]:
-    """Linear maps from vectors to their skew and spatial cross-product matrices."""
-    skew = _skew_matrix(np.eye(3))
-    motion = np.zeros((6, 6, 6))
-    for k in range(3):
-        motion[k, :3, 3:] = skew[k]
-        motion[3 + k, :3, :3] = motion[3 + k, 3:, 3:] = skew[k]
-    force = -np.swapaxes(motion, -1, -2)
-    return skew.reshape(3, 9), motion.reshape(6, 36), force.reshape(6, 36)
-
-
-class _SpatialAlgebra:
-    """Spatial-vector operations implemented over a backend's raw array ops.
-
-    Spatial vectors are ordered ``[linear; angular]`` and all operations broadcast over
-    leading batch dimensions.
-    """
-
-    def __init__(self, ops):
-        self.ops = ops
-        skew, motion, force = (ops.const(b) for b in _cross_product_bases())
-        self._skew_basis, self._motion_basis, self._force_basis = skew, motion, force
-        self._bottom_row = ops.const(np.array([[0.0, 0.0, 0.0, 1.0]]))
-
-    def mv(self, A, x):
-        return self.ops.matmul(A, x[..., None])[..., 0]
-
-    def skew(self, w):
-        return self.ops.matmul(w, self._skew_basis).reshape(w.shape[:-1] + (3, 3))
-
-    def cross(self, a, b):
-        return self.mv(self.skew(a), b)
-
-    def motion_cross_matrix(self, v):
-        return self.ops.matmul(v, self._motion_basis).reshape(v.shape[:-1] + (6, 6))
-
-    def force_cross_matrix(self, v):
-        return self.ops.matmul(v, self._force_basis).reshape(v.shape[:-1] + (6, 6))
-
-    def upper_block_triangular(self, A, B):
-        """Return ``[[A, B], [0, A]]``."""
-        cat = self.ops.cat
-        return cat([cat([A, B], -1), cat([self.ops.zeros(A.shape), A], -1)], -2)
-
-    def block_diagonal_rotation(self, R):
-        """Return ``diag(R, R)``."""
-        return self.upper_block_triangular(R, self.ops.zeros(R.shape))
-
-    def homogeneous(self, R, p):
-        """Return the 4x4 transform of pose ``(R, p)``."""
-        bottom = self.ops.expand(self._bottom_row, R.shape[:-2] + (1, 4))
-        return self.ops.cat([self.ops.cat([R, p[..., None]], -1), bottom], -2)
-
-    def motion_transform(self, R, p):
-        """Return ``[[R, skew(p) R], [0, R]]`` for pose ``(R, p)``."""
-        return self.upper_block_triangular(R, self.ops.matmul(self.skew(p), R))
-
-    def motion_transform_inverse(self, R, p):
-        R_transpose = self.ops.swap(R)
-        return self.motion_transform(R_transpose, -self.mv(R_transpose, p))
-
-    def adjoint(self, H):
-        return self.motion_transform(H[..., :3, :3], H[..., :3, 3])
-
-    def adjoint_inverse(self, H):
-        return self.motion_transform_inverse(H[..., :3, :3], H[..., :3, 3])
-
-    def adjoint_derivative(self, H, v):
-        R, p = H[..., :3, :3], H[..., :3, 3]
-        omega = v[..., 3:]
-        R_dot = self.ops.matmul(self.skew(omega), R)
-        p_dot = v[..., :3] - self.cross(p, omega)
-        upper_right = self.ops.matmul(self.skew(p_dot), R) + self.ops.matmul(
-            self.skew(p), R_dot
-        )
-        return self.upper_block_triangular(R_dot, upper_right)
-
-    def adjoint_mixed(self, H):
-        return self.block_diagonal_rotation(H[..., :3, :3])
-
-    def adjoint_mixed_inverse(self, H):
-        return self.block_diagonal_rotation(self.ops.swap(H[..., :3, :3]))
-
-    def adjoint_mixed_derivative(self, H, v):
-        R = H[..., :3, :3]
-        R_dot = self.ops.matmul(self.skew(v[..., 3:]), R)
-        return self.block_diagonal_rotation(R_dot)
-
-    def homogeneous_inverse(self, H):
-        R_T = self.ops.swap(H[..., :3, :3])
-        p = -self.mv(R_T, H[..., :3, 3])
-        return self.homogeneous(R_T, p)
-
-    def transform_motion(self, R, p, m):
-        """Apply ``motion_transform(R, p)`` to the motion vector ``m`` without building it."""
-        angular = self.mv(R, m[..., 3:])
-        linear = self.mv(R, m[..., :3]) + self.cross(p, angular)
-        return self.ops.cat([linear, angular], -1)
-
-    def transform_force(self, R, p, f):
-        """Apply the force transform of pose ``(R, p)`` to the force vector ``f``."""
-        linear = self.mv(R, f[..., :3])
-        angular = self.mv(R, f[..., 3:]) + self.cross(p, linear)
-        return self.ops.cat([linear, angular], -1)
-
-
 class _JointTransforms:
     """Parent-to-child joint poses ``H0 exp(q S^)`` of every tree node.
 
@@ -776,7 +666,7 @@ class _JointTransforms:
     def __init__(self, data: ModelData, ops):
         self.ops = ops
         v, w = data.S[:, :3], data.S[:, 3:]
-        K = _skew_matrix(w)
+        K = SpatialAlgebra.skew_matrix(w)
         prismatic = ~w.any(-1, keepdims=True)
         axial = np.where(prismatic, v, (w * v).sum(-1, keepdims=True) * w)
         dof = np.where(data.dof_of_node == NO_DOF, data.num_dofs, data.dof_of_node)

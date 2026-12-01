@@ -51,8 +51,7 @@ class ParametricLink(Link):
             length_multiplier=self.length_multiplier
         )
         self.mass = self.compute_mass()
-        # Ensure mass is an ArrayLike for backend math operations
-        self.mass = self.math.factory.asarray(self.mass)
+        self.mass = self.math.asarray(self.mass)
         inertia_parametric = self.compute_inertia_parametric()
         origin = self.modify_origin()
         self.inertial = Inertial(
@@ -212,8 +211,7 @@ class ParametricLink(Link):
         Formulas retrieved from https://en.wikipedia.org/wiki/List_of_moments_of_inertia
         """
         xyz_rpy = [*self.original_visual.origin.xyz, *self.original_visual.origin.rpy]
-        # mass = self.mass.array if hasattr(self.mass, "array") else self.mass
-        mass = self.mass.array
+        mass = self.mass
         if self.geometry_type == Geometry.BOX:
             coeff_x = (self.visual_data_new[1] ** 2 + self.visual_data_new[2] ** 2) / 12
             coeff_y = (self.visual_data_new[0] ** 2 + self.visual_data_new[2] ** 2) / 12
@@ -242,13 +240,12 @@ class ParametricLink(Link):
             # Default to zeros if geometry is unknown
             ixx, iyy, izz = 0.0, 0.0, 0.0
         iyz, ixz, ixy = 0.0, 0.0, 0.0
-        # make the components ArrayLike
-        ixx = self.math.asarray(ixx).array
-        iyy = self.math.asarray(iyy).array
-        izz = self.math.asarray(izz).array
-        ixy = self.math.asarray(ixy).array
-        ixz = self.math.asarray(ixz).array
-        iyz = self.math.asarray(iyz).array
+        ixx = self.math.asarray(ixx)
+        iyy = self.math.asarray(iyy)
+        izz = self.math.asarray(izz)
+        ixy = self.math.asarray(ixy)
+        ixz = self.math.asarray(ixz)
+        iyz = self.math.asarray(iyz)
 
         return Inertia.build(
             ixx=ixx, ixy=ixy, ixz=ixz, iyy=iyy, iyz=iyz, izz=izz, math=self.math
@@ -280,10 +277,7 @@ class ParametricLink(Link):
 
     def update_visuals(self):
         visual = copy.deepcopy(self.original_visual)
-        origin_z = self.inertial.origin.xyz[2]
-        if hasattr(origin_z, "array"):
-            origin_z = origin_z.array
-        origin_z = float(origin_z)
+        origin_z = float(self.inertial.origin.xyz[2])
         if self.geometry_type == Geometry.BOX:
             visual.geometry.size = self.visual_data_new
             visual.origin.xyz[2] = origin_z

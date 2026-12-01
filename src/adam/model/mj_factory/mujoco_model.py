@@ -347,7 +347,7 @@ class MujocoModelFactory(ModelFactory):
             link
             for link in self._links
             if (
-                float(link.inertial.mass.array) != 0.0
+                float(link.inertial.mass) != 0.0
                 or link.name in self._child_map.keys()
                 or self._has_non_fixed_joint(link.name)
             )
@@ -357,7 +357,7 @@ class MujocoModelFactory(ModelFactory):
         body_frames = [
             link
             for link in self._links
-            if float(link.inertial.mass.array) == 0.0
+            if float(link.inertial.mass) == 0.0
             and link.name not in self._child_map.keys()
             and not self._has_non_fixed_joint(link.name)
         ]

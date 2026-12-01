@@ -1,7 +1,6 @@
 # Copyright (C) Istituto Italiano di Tecnologia (IIT). All rights reserved.
 
 import jax.numpy as jnp
-import numpy as np
 
 from adam.core.backends import JaxOps
 from adam.core.kindyn import DEFAULT_GRAVITY, KinDynBase
@@ -16,7 +15,7 @@ class KinDynComputations(KinDynBase):
         joints_name_list: list = None,
         dtype: jnp.dtype = jnp.float64,
         root_link: str = None,
-        gravity: np.array = np.array(DEFAULT_GRAVITY),
+        gravity=DEFAULT_GRAVITY,
     ) -> None:
         """
         Args:

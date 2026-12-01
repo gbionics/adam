@@ -4,11 +4,10 @@ from __future__ import annotations
 
 from typing import Any
 
-import numpy as np
-
-from adam.core.array_api_math import ArrayAPIFactory, ArrayAPILike, ArrayAPISpatialMath
+from adam.core.backends import NumpyOps
 from adam.core.constants import Representations
 from adam.core.rbd_algorithms import RBDAlgorithms
+from adam.core.spatial_math import SpatialMath
 from adam.model import Model, build_model_factory
 from adam.model.kindyn_mixin import KinDynFactoryMixin
 
@@ -45,9 +44,7 @@ class KinDynBase(KinDynFactoryMixin):
         self._ops = ops
         self._factory = build_model_factory(
             description=description,
-            math=ArrayAPISpatialMath(
-                ArrayAPIFactory(ArrayAPILike, np, dtype=np.float64)
-            ),
+            math=SpatialMath(NumpyOps()),
         )
         model = Model.build(
             factory=self._factory,

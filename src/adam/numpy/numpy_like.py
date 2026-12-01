@@ -1,34 +1,13 @@
 # Copyright (C) Istituto Italiano di Tecnologia (IIT). All rights reserved.
 
-
-from dataclasses import dataclass
-
 import numpy as np
 
-from adam.core.array_api_math import (
-    ArrayAPISpatialMath,
-    ArrayAPILike,
-    ArrayAPIFactory,
-    ArraySpec,
-)
+from adam.core.backends import NumpyOps
+from adam.core.spatial_math import SpatialMath as _SpatialMath
 
 
-@dataclass
-class NumpyLike(ArrayAPILike):
-    """Class wrapping NumPy types"""
+class SpatialMath(_SpatialMath):
+    """NumPy backend for :class:`~adam.core.spatial_math.SpatialMath`."""
 
-    array: np.ndarray
-
-
-class NumpyLikeFactory(ArrayAPIFactory):
-
-    def __init__(self, spec: ArraySpec | None = None):
-        if spec is None:
-            super().__init__(NumpyLike, np, dtype=np.float64, device=None)
-        else:
-            super().__init__(NumpyLike, spec.xp, dtype=spec.dtype, device=spec.device)
-
-
-class SpatialMath(ArrayAPISpatialMath):
-    def __init__(self, spec: ArraySpec | None = None):
-        super().__init__(NumpyLikeFactory(spec))
+    def __init__(self, dtype=np.float64):
+        super().__init__(NumpyOps(dtype=dtype))

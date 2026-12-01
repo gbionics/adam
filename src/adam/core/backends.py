@@ -8,8 +8,9 @@ synchronizes with the host, which keeps the algorithms usable with CUDA graphs,
 
 from __future__ import annotations
 
-from contextlib import nullcontext
+import abc
 import sys
+from contextlib import nullcontext
 
 import numpy as np
 
@@ -22,8 +23,49 @@ def _contains_any(x, predicate) -> bool:
     return False
 
 
-class _Ops:
-    """Defaults for backends whose engine arrays are already the user's arrays."""
+class _Ops(abc.ABC):
+    """Array-operation contract implemented once per backend for dynamics and geometry."""
+
+    eager: bool = False  # concrete host values where data-dependent checks are free
+
+    @abc.abstractmethod
+    def asarray(self, x): ...
+
+    @abc.abstractmethod
+    def const(self, x: np.ndarray): ...
+
+    @abc.abstractmethod
+    def index(self, x: np.ndarray): ...
+
+    @abc.abstractmethod
+    def cat(self, xs, axis: int = -1): ...
+
+    @abc.abstractmethod
+    def stack(self, xs, axis: int = 0): ...
+
+    @abc.abstractmethod
+    def zeros(self, shape): ...
+
+    @abc.abstractmethod
+    def expand(self, x, shape): ...
+
+    @abc.abstractmethod
+    def matmul(self, a, b): ...
+
+    @abc.abstractmethod
+    def swap(self, x): ...
+
+    @abc.abstractmethod
+    def solve(self, A, b): ...
+
+    @abc.abstractmethod
+    def sin(self, x): ...
+
+    @abc.abstractmethod
+    def cos(self, x): ...
+
+    @abc.abstractmethod
+    def any(self, x) -> bool: ...
 
     def output(self, x):
         """Array returned to the user."""
@@ -37,7 +79,7 @@ class NumpyOps(_Ops):
     eager = True  # values are concrete, so data-dependent checks are free
 
     def __init__(self, dtype=np.float64, device=None):
-        self.dtype = np.dtype(dtype)
+        self.dtype = np.dtype(np.float64 if dtype is None else dtype)
         self.xp = np
 
     def asarray(self, x):
@@ -149,6 +191,9 @@ class TorchOps(_Ops):
         # `.to` keeps the autograd graph; it is a no-op when dtype and device already match.
         if self.xp.is_tensor(x):
             return x.to(device=self.device, dtype=self.dtype)
+        # Preserve autograd when a Python list/tuple mixes scalars and tensors (e.g. parametric poses/inertias).
+        if isinstance(x, (list, tuple)) and _contains_any(x, self.xp.is_tensor):
+            return self.xp.stack([self.asarray(e) for e in x])
         return self.xp.as_tensor(x, dtype=self.dtype, device=self.device)
 
     def const(self, x: np.ndarray):
@@ -217,6 +262,10 @@ class JaxOps(_Ops):
         # breaks under vmap/jvp (the tracer sharding has no `spec`).
         if isinstance(x, self._jax.Array):
             return x.astype(self.dtype)
+        if isinstance(x, (list, tuple)) and _contains_any(
+            x, lambda v: isinstance(v, self._jax.Array)
+        ):
+            return self.xp.asarray(x, dtype=self.dtype)
         return self.xp.asarray(x, dtype=self.dtype, device=self.device)
 
     def const(self, x: np.ndarray):
@@ -232,7 +281,7 @@ class JaxOps(_Ops):
         return self.xp.stack(xs, axis=axis)
 
     def zeros(self, shape):
-        return self.xp.zeros(shape, dtype=self.dtype)
+        return self.xp.zeros(shape, dtype=self.dtype, device=self.device)
 
     def expand(self, x, shape):
         return self.xp.broadcast_to(x, shape)
@@ -261,37 +310,21 @@ class JaxOps(_Ops):
         return self._jax.default_matmul_precision("highest")
 
 
-def ops_from_math(math) -> _Ops:
-    """Resolve an ``_Ops`` instance from a ``SpatialMath`` or return an existing ``_Ops``."""
-    if isinstance(math, _Ops):
-        return math
-    factory = getattr(math, "factory", None)
-    xp = getattr(factory, "_xp", None)
-    if xp is not None:
-        dtype = getattr(factory, "_dtype", None)
-        device = getattr(factory, "_device", None)
-        module = getattr(xp, "__name__", "")
-        if module.startswith("jax"):
-            return JaxOps(dtype=dtype, device=device)
-        if module == "torch" or module.endswith(".torch"):
-            return TorchOps(dtype=dtype, device=device)
-        if xp is np or module == "numpy" or module.endswith(".numpy"):
-            return NumpyOps(dtype=np.float64 if dtype is None else dtype)
-    if type(math).__module__.startswith("adam.casadi"):
-        return CasadiOps()
-    raise TypeError(f"Unsupported backend math object: {type(math)!r}")
-
-
-def to_numpy(x) -> np.ndarray:
-    """Host float64 copy of a numeric array (used for static model data only)."""
-    x = getattr(x, "array", x)
+def _to_host_array(x):
+    if isinstance(x, (list, tuple)):
+        return [_to_host_array(v) for v in x]
     casadi_tensor = sys.modules.get("adam.casadi.casadi_tensor")
     if casadi_tensor is not None and isinstance(x, casadi_tensor.CasadiTensor):
         x = x.to_casadi()
-    if hasattr(x, "detach"):
-        x = x.detach().cpu().numpy()
-    elif type(x).__module__.startswith("casadi"):
-        import casadi as cs
+    torch = sys.modules.get("torch")
+    if torch is not None and torch.is_tensor(x):
+        return x.detach().cpu().numpy()
+    cs = sys.modules.get("casadi")
+    if cs is not None and isinstance(x, (cs.DM, cs.SX, cs.MX)):
+        return cs.DM(x).full()
+    return x
 
-        x = cs.DM(x).full()
-    return np.asarray(x, dtype=np.float64)
+
+def to_numpy(x) -> np.ndarray:
+    """Host float64 copy of a numeric array (NumPy, JAX, PyTorch, CasADi)."""
+    return np.asarray(_to_host_array(x), dtype=np.float64)

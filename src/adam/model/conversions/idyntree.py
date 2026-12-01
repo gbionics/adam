@@ -1,8 +1,8 @@
 import idyntree.bindings
 import numpy as np
 import urdf_parser_py.urdf
-import casadi as cs
 
+from adam.core.backends import to_numpy
 from adam.model.abc_factories import Joint, Link
 from adam.model.model import Model
 from adam.model.visuals import (
@@ -13,46 +13,16 @@ from adam.model.visuals import (
     SphereVisualGeometry,
     Visual,
 )
-from adam.core.spatial_math import ArrayLike
 
 
 def _to_sequence(x) -> list[float]:
-    """Coerce array-like objects to a plain Python list of floats.
-
-    Supports:
-    - CasADi DM, SX, MX (uses .full() when available)
-    - Objects exposing an `array` attribute (e.g., CasadiLike wrapper)
-    - numpy arrays, lists, tuples and other iterables
-    - scalars
-    """
-    # Unwrap wrapper that stores the underlying array in `.array`
-    val = x.array if isinstance(x, ArrayLike) else x
-    if isinstance(val, (cs.DM, cs.SX, cs.MX)):
-        # Convert to full() representation and flatten to 1D list
-        dm_full = cs.DM(val).full()
-        val = [float(v) for row in dm_full for v in row]
-        return val
-
-    for i, v in enumerate(val):
-        if isinstance(v, ArrayLike):
-            val[i] = (
-                cs.DM(v).full() if isinstance(v, (cs.DM, cs.SX, cs.MX)) else v.array
-            )
-    # Handle CasADi types if available. It should be already a casadi type, but let's be safe
-    val = cs.DM(val).full() if isinstance(val, (cs.DM)) else val
-    return [float(v) for v in val]
+    """Coerce array-like objects to a plain Python list of floats."""
+    return [float(v) for v in to_numpy(x).ravel()]
 
 
 def _to_scalar(x) -> float:
-    """Coerce a scalar-like object to float (supports CasADi and wrappers)."""
-    # Unwrap wrapper that stores the underlying array in `.array`
-    val = x.array if isinstance(x, ArrayLike) else x
-    # Handle CasADi types if available. It should be already a casadi type, but let's be safe
-    if isinstance(val, (cs.DM, cs.SX, cs.MX)):
-        dm_full = cs.DM(val).full()
-        # `full()` returns a NumPy array; flatten and extract the single scalar
-        val = dm_full.flat[0]
-    return float(val)
+    """Coerce a scalar-like object to float."""
+    return float(to_numpy(x).ravel()[0])
 
 
 def to_idyntree_solid_shape(

@@ -52,15 +52,7 @@ def _build_kindyn(description, joints_name_list=None) -> KinDynComputations:
 
 
 def _as_numpy(value) -> np.ndarray:
-    while hasattr(value, "array"):
-        value = value.array
-    array = np.asarray(value)
-    if array.dtype == object:
-        array = np.vectorize(
-            lambda item: item.array if hasattr(item, "array") else item,
-            otypes=[float],
-        )(array)
-    return np.asarray(array, dtype=float)
+    return np.asarray(value, dtype=float)
 
 
 def _new_usd_test_stage():
@@ -887,22 +879,8 @@ def test_mujoco_factory_uses_compiled_mesh_pose_and_skips_collisions(
     assert isinstance(visual.origin, Pose)
     geom_pos = np.asarray(mj_model.geom_pos[0], dtype=float)
     geom_quat = np.asarray(mj_model.geom_quat[0], dtype=float)
-    visual_xyz = np.asarray(
-        (
-            visual.origin.xyz.array
-            if hasattr(visual.origin.xyz, "array")
-            else visual.origin.xyz
-        ),
-        dtype=float,
-    )
-    visual_rpy = np.asarray(
-        (
-            visual.origin.rpy.array
-            if hasattr(visual.origin.rpy, "array")
-            else visual.origin.rpy
-        ),
-        dtype=float,
-    )
+    visual_xyz = np.asarray(visual.origin.xyz, dtype=float)
+    visual_rpy = np.asarray(visual.origin.rpy, dtype=float)
 
     expected_rotation = R.from_quat(geom_quat, scalar_first=True)
     assert isinstance(visual.geometry, EmbeddedMeshVisualGeometry)
@@ -1017,9 +995,7 @@ def test_usd_factory_imports_capsule_visuals_and_visualizer_renders_mesh(fake_vi
 
     assert isinstance(visual.origin, Pose)
     assert isinstance(visual.geometry, EmbeddedMeshVisualGeometry)
-    assert np.asarray(visual.origin.xyz.array, dtype=float) == pytest.approx(
-        [0.2, 0.0, 0.3]
-    )
+    assert np.asarray(visual.origin.xyz, dtype=float) == pytest.approx([0.2, 0.0, 0.3])
     assert visual.geometry.vertices.shape[0] > 0
     assert visual.geometry.faces.shape[0] > 0
 
@@ -1062,9 +1038,7 @@ def test_usd_factory_imports_instance_proxy_mesh_visuals(fake_viser):
 
     assert isinstance(visual.origin, Pose)
     assert isinstance(visual.geometry, EmbeddedMeshVisualGeometry)
-    assert np.asarray(visual.origin.xyz.array, dtype=float) == pytest.approx(
-        [0.1, 0.0, 0.2]
-    )
+    assert np.asarray(visual.origin.xyz, dtype=float) == pytest.approx([0.1, 0.0, 0.2])
 
     visualizer = Visualizer()
     visualizer.add_model(kindyn, root_name="/usd_instance")

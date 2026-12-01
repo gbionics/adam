@@ -192,7 +192,7 @@ class Model:
         mass = 0.0
         for item in self.links:
             link = self.links[item]
-            mass += link.inertial.mass.array
+            mass += link.inertial.mass
         return mass
 
     def print_table(self):

@@ -15,7 +15,7 @@ class KinDynComputations(KinDynBase):
         joints_name_list: list = None,
         dtype: np.dtype = np.float64,
         root_link: str = None,
-        gravity: np.array = np.array(DEFAULT_GRAVITY),
+        gravity=DEFAULT_GRAVITY,
     ) -> None:
         """
         Args:

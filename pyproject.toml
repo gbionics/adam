@@ -31,7 +31,6 @@ dependencies = [
   "casadi>=3.6",
   "prettytable",
   "urdfdom-py",
-  "array-api-compat",
 ]
 
 [project.optional-dependencies]

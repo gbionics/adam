@@ -16,6 +16,7 @@ try:
 except ImportError:  # pragma: no cover - optional dependency
     viser = None
 
+from adam.core.backends import to_numpy
 from adam.model.abc_factories import Pose
 from adam.model.kindyn_mixin import KinDynFactoryMixin
 from adam.model.visuals import (
@@ -30,20 +31,8 @@ from adam.model.visuals import (
 _IDENTITY_WXYZ = R.identity().as_quat(scalar_first=True)
 
 
-def _to_numpy(value: Any) -> np.ndarray:
-    if hasattr(value, "array"):
-        value = value.array
-    if hasattr(value, "detach"):
-        value = value.detach()
-    if hasattr(value, "cpu"):
-        value = value.cpu()
-    if hasattr(value, "full"):
-        value = value.full()
-    return np.asarray(value, dtype=float)
-
-
 def _transform_to_viser(transform: Any) -> tuple[np.ndarray, np.ndarray]:
-    matrix = _to_numpy(transform)
+    matrix = to_numpy(transform)
     if matrix.shape != (4, 4):
         raise ValueError(f"Expected a 4x4 transform, got {matrix.shape!r}.")
     return (
@@ -54,8 +43,8 @@ def _transform_to_viser(transform: Any) -> tuple[np.ndarray, np.ndarray]:
 
 def _pose_to_matrix(origin: Pose) -> np.ndarray:
     transform = np.eye(4, dtype=float)
-    transform[:3, :3] = R.from_euler("xyz", _to_numpy(origin.rpy)).as_matrix()
-    transform[:3, 3] = _to_numpy(origin.xyz)
+    transform[:3, :3] = R.from_euler("xyz", to_numpy(origin.rpy)).as_matrix()
+    transform[:3, 3] = to_numpy(origin.xyz)
     return transform
 
 
@@ -175,13 +164,13 @@ class ModelHandle:
         self._rendered = True
 
     def update(self, base_transform: Any, joint_positions: Any) -> None:
-        base_matrix = _to_numpy(base_transform)
+        base_matrix = to_numpy(base_transform)
         if base_matrix.shape != (4, 4):
             raise ValueError(
                 f"`base_transform` must have shape (4, 4). Got {base_matrix.shape!r}."
             )
 
-        joint_vector = _to_numpy(joint_positions)
+        joint_vector = to_numpy(joint_positions)
         if joint_vector.shape != (self.model.NDoF,):
             raise ValueError(
                 f"`joint_positions` must have shape ({self.model.NDoF},). "
@@ -218,7 +207,7 @@ class ModelHandle:
         self, base_transform: np.ndarray, joint_positions: np.ndarray
     ) -> dict[str, np.ndarray]:
         return {
-            name: _to_numpy(transform)
+            name: to_numpy(transform)
             for name, transform in self.kindyn.link_poses(
                 base_transform, joint_positions
             ).items()
