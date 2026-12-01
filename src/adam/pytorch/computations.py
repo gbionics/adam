@@ -3,10 +3,8 @@
 import numpy as np
 import torch
 
-from adam.core.array_api_math import spec_from_reference
 from adam.core.backends import TorchOps
 from adam.core.kindyn import DEFAULT_GRAVITY, KinDynBase
-from adam.pytorch.torch_like import SpatialMath
 
 
 class KinDynComputations(KinDynBase):
@@ -33,13 +31,10 @@ class KinDynComputations(KinDynBase):
             root_link (str, optional): the link to use as the floating base.
                 When ``None`` the link with no parent in the URDF is used.
         """
-        ref = torch.tensor(0.0, dtype=dtype, device=device)
-        math = SpatialMath(spec=spec_from_reference(ref))
         super().__init__(
             urdfstring,
             joints_name_list,
             root_link,
             gravity,
-            math,
             TorchOps(dtype, device),
         )

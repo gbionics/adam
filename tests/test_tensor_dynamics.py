@@ -1,9 +1,7 @@
-"""The level-batched engine against the reference algorithms, and the properties it must keep.
+"""Invariants and runtime properties of the level-batched ``RBDAlgorithms`` engine.
 
-Every public quantity is compared with ``RBDAlgorithms`` (the per-body reference that is
-itself validated against iDynTree), so these tests also pin down the representation
-conventions. The remaining tests cover autodiff transforms, graph capture and numerical edge
-cases that matter when the engine sits inside a training loop.
+Covers equations of motion, representation consistency, re-rooting on branching trees,
+autodiff transforms, graph capture, and numerical edge cases.
 """
 
 import numpy as np
@@ -26,37 +24,44 @@ from batching_utils import (
 from adam import Representations
 
 
-def reference(algos, op, H, q, v, qd, tau, g):
-    zeros6, zeros_n = np.zeros(6), np.zeros(N)
-    return {
-        "fk": lambda: algos.forward_kinematics(FRAME, H, q),
-        "jacobian": lambda: algos.jacobian(FRAME, H, q),
-        "com": lambda: algos.CoM_position(H, q),
-        "com_jacobian": lambda: algos.CoM_jacobian(H, q),
-        "mass": lambda: algos.crba(H, q)[0],
-        "cmm": lambda: algos.crba(H, q)[1],
-        "bias": lambda: algos.rnea(H, q, v, qd, g),
-        "coriolis": lambda: algos.rnea(H, q, v, qd, zeros6),
-        "gravity": lambda: algos.rnea(H, q, zeros6, zeros_n, g),
-        "aba": lambda: algos.aba(H, q, v, qd, tau, g, None),
-    }[op]().array
-
-
 @pytest.mark.parametrize("root", [None, "l3"], ids=["root", "rerooted"])
 @pytest.mark.parametrize("batch", [(), (3,), (2, 3)], ids=str)
 @pytest.mark.parametrize("rep", REPRESENTATIONS, ids=lambda r: r.name)
-@pytest.mark.parametrize("op", [o for o in OPS if o != "jacobian_dot"])
-def test_engine_matches_reference_algorithms(op, rep, batch, root):
+def test_rerooted_and_batched_dynamics_invariants(rep, batch, root):
     ad = Adapter("numpy")
     if root is not None:
         ad.kd.set_root_link(root)
     ad.kd.set_frame_velocity_representation(rep)
     state = make_state(np.random.default_rng(0), batch)
-    args = ad.inputs(state)
-    expected = reference(ad.kd.rbdalgos, op, *args, ad.kd.g)
-    got = OPS[op].fn(ad.kd, *args)
-    assert got.shape == expected.shape
-    np.testing.assert_allclose(got, expected, rtol=1e-9, atol=1e-9)
+    H, q, v, qd, tau = ad.inputs(state)
+
+    M, Jcm = ad.kd.rbdalgos.crba(H, q)
+    np.testing.assert_allclose(M, ad.kd.mass_matrix(H, q), rtol=1e-12, atol=1e-12)
+    np.testing.assert_allclose(
+        Jcm, ad.kd.centroidal_momentum_matrix(H, q), rtol=1e-12, atol=1e-12
+    )
+    np.testing.assert_allclose(M, np.swapaxes(M, -1, -2), rtol=1e-12, atol=1e-12)
+    assert (np.linalg.eigvalsh(M) > 0).all()
+
+    h = ad.kd.bias_force(H, q, v, qd)
+    c = ad.kd.coriolis_term(H, q, v, qd)
+    g = ad.kd.gravity_term(H, q)
+    np.testing.assert_allclose(h, c + g, rtol=1e-9, atol=1e-9)
+
+    qdd = ad.kd.aba(H, q, v, qd, tau)
+    rhs = np.concatenate([np.zeros(batch + (6,)), tau], axis=-1)
+    lhs = (M @ qdd[..., None])[..., 0] + h
+    np.testing.assert_allclose(lhs, rhs, rtol=1e-9, atol=1e-9)
+
+    if batch:
+        for idx in np.ndindex(*batch):
+            s = sample(state, idx)
+            np.testing.assert_allclose(
+                qdd[idx],
+                ad.kd.aba(s["H"], s["q"], s["v"], s["qd"], s["tau"]),
+                rtol=1e-9,
+                atol=1e-9,
+            )
 
 
 def humanoid_like_urdf(seed=0):
@@ -101,15 +106,28 @@ def humanoid_like_urdf(seed=0):
     link("pelvis")
     limb("torso", "pelvis", [("revolute", "0 0 1"), ("revolute", "0 1 0")])
     for side in ("l", "r"):
-        limb(f"{side}_arm", "torso1", [("revolute", "0 1 0"), ("revolute", "1 0 0"), ("revolute", "0.6 0 0.8")])
-        limb(f"{side}_leg", "pelvis", [("revolute", "0 0 1"), ("revolute", "1 0 0"), ("prismatic", "0 0 1"), ("revolute", "0 1 0")])
+        limb(
+            f"{side}_arm",
+            "torso1",
+            [("revolute", "0 1 0"), ("revolute", "1 0 0"), ("revolute", "0.6 0 0.8")],
+        )
+        limb(
+            f"{side}_leg",
+            "pelvis",
+            [
+                ("revolute", "0 0 1"),
+                ("revolute", "1 0 0"),
+                ("prismatic", "0 0 1"),
+                ("revolute", "0 1 0"),
+            ],
+        )
     urdf = f'<robot name="tree">{"".join(links)}{"".join(joints)}</robot>'
     return urdf, actuated
 
 
 @pytest.mark.parametrize("root", [None, "r_leg3"], ids=["root", "rerooted"])
 @pytest.mark.parametrize("rep", REPRESENTATIONS, ids=lambda r: r.name)
-def test_engine_matches_reference_on_a_branching_tree(rep, root):
+def test_branching_tree_dynamics_and_kinematics_invariants(rep, root):
     """Several nodes per level, siblings, a general axis and joints of every kind."""
     from adam.numpy import KinDynComputations
 
@@ -118,52 +136,74 @@ def test_engine_matches_reference_on_a_branching_tree(rep, root):
     if root is not None:
         kd.set_root_link(root)
     kd.set_frame_velocity_representation(rep)
-    algos, n = kd.rbdalgos, kd.NDoF
+    n = kd.NDoF
     assert n == 16
 
     rng = np.random.default_rng(7)
-    state = make_state(rng, (3,))
-    H = state["H"]
+    H = make_state(rng, (3,))["H"]
     q, v, qd, tau = (rng.uniform(-1, 1, (3, k)) for k in (n, 6, n, n))
-    frames = [f for f in ("l_arm_end", "r_arm_end", "l_leg_end", "torso1") if f != root]
-    expected = {
-        "mass": algos.crba(H, q)[0],
-        "cmm": algos.crba(H, q)[1],
-        "com_jacobian": algos.CoM_jacobian(H, q),
-        "bias": algos.rnea(H, q, v, qd, GRAVITY),
-        "aba": algos.aba(H, q, v, qd, tau, GRAVITY, None),
+    frames = [
+        f for f in ("l_arm_end", "r_arm_end", "l_leg_end", "torso1") if f != root
+    ]
+    wrenches = {
+        frames[0]: rng.uniform(-1, 1, (3, 6)),
+        frames[1]: rng.uniform(-1, 1, (3, 6)),
     }
-    got = {
-        "mass": kd.mass_matrix(H, q),
-        "cmm": kd.centroidal_momentum_matrix(H, q),
-        "com_jacobian": kd.CoM_jacobian(H, q),
-        "bias": kd.bias_force(H, q, v, qd),
-        "aba": kd.aba(H, q, v, qd, tau),
-    }
-    for frame in frames:
-        expected[f"jacobian {frame}"] = algos.jacobian(frame, H, q)
-        got[f"jacobian {frame}"] = kd.jacobian(frame, H, q)
-        expected[f"fk {frame}"] = algos.forward_kinematics(frame, H, q)
-        got[f"fk {frame}"] = kd.forward_kinematics(frame, H, q)
-    for name, value in expected.items():
-        np.testing.assert_allclose(got[name], value.array, rtol=1e-9, atol=1e-9, err_msg=name)
+
+    M, Jcm = kd.rbdalgos.crba(H, q)
+    np.testing.assert_allclose(M, kd.mass_matrix(H, q), rtol=1e-12, atol=1e-12)
+    np.testing.assert_allclose(
+        Jcm, kd.centroidal_momentum_matrix(H, q), rtol=1e-12, atol=1e-12
+    )
+    np.testing.assert_allclose(M, np.swapaxes(M, -1, -2), rtol=1e-12, atol=1e-12)
+    assert (np.linalg.eigvalsh(M) > 0).all()
+
+    h = kd.bias_force(H, q, v, qd)
+    qdd = kd.aba(H, q, v, qd, tau, external_wrenches=wrenches)
+    ext = sum(
+        (np.swapaxes(kd.jacobian(frame, H, q), -1, -2) @ w[..., None])[..., 0]
+        for frame, w in wrenches.items()
+    )
+    rhs = np.concatenate([np.zeros((3, 6)), tau], axis=-1) + ext
+    lhs = (M @ qdd[..., None])[..., 0] + h
+    np.testing.assert_allclose(lhs, rhs, rtol=1e-9, atol=1e-9)
+
+    poses = kd.link_poses(H, q)
+    assert set(poses) == set(kd.model.links)
+    for link in kd.model.links:
+        np.testing.assert_allclose(
+            poses[link], kd.forward_kinematics(link, H, q), rtol=1e-12, atol=1e-12
+        )
+
+    # Finite-difference check of CoM_jacobian joint columns (independent of representation)
+    eps = 1e-6
+    J_com = kd.CoM_jacobian(H[0], q[0])
+    for j in (0, 5, 11):
+        dq = np.zeros(n)
+        dq[j] = eps
+        numeric = (
+            kd.CoM_position(H[0], q[0] + dq) - kd.CoM_position(H[0], q[0] - dq)
+        ) / (2 * eps)
+        np.testing.assert_allclose(J_com[:, 6 + j], numeric, atol=1e-7)
 
 
-def test_relative_jacobian_and_link_poses_match_reference():
+def test_relative_jacobian_and_link_poses_consistency():
     ad = Adapter("numpy")
     H, q, *_ = ad.inputs(make_state(np.random.default_rng(1), (3,)))
-    algos = ad.kd.rbdalgos
+    eye = np.broadcast_to(np.eye(4), (3, 4, 4))
     for rep in REPRESENTATIONS:
         ad.kd.set_frame_velocity_representation(rep)
         np.testing.assert_allclose(
             ad.kd.relative_jacobian("l4", q),
-            algos.relative_jacobian("l4", q).array,
+            ad.kd.jacobian("l4", eye, q)[..., :, 6:],
             atol=1e-9,
         )
-    poses, expected = ad.kd.link_poses(H, q), algos.link_poses(H, q)
-    assert poses.keys() == expected.keys()
-    for name in poses:
-        np.testing.assert_allclose(poses[name], expected[name].array, atol=1e-9)
+    poses = ad.kd.link_poses(H, q)
+    assert set(poses) == set(ad.kd.model.links)
+    for name, pose in poses.items():
+        np.testing.assert_allclose(
+            pose, ad.kd.forward_kinematics(name, H, q), atol=1e-12
+        )
 
 
 @pytest.mark.parametrize("joint", range(N))

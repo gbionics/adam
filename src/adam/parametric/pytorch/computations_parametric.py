@@ -92,7 +92,7 @@ class KinDynComputationsParametric:
         self.rbdalgos.set_frame_velocity_representation(self.representation)
         self.NDoF = self.rbdalgos.NDoF
         [M, _] = self.rbdalgos.crba(base_transform, s)
-        return M.array
+        return M
 
     def centroidal_momentum_matrix(
         self,
@@ -125,7 +125,7 @@ class KinDynComputationsParametric:
         self.rbdalgos.set_frame_velocity_representation(self.representation)
         self.NDoF = self.rbdalgos.NDoF
         [_, Jcm] = self.rbdalgos.crba(base_transform, s)
-        return Jcm.array
+        return Jcm
 
     def forward_kinematics(
         self,
@@ -159,13 +159,11 @@ class KinDynComputationsParametric:
         self.rbdalgos = RBDAlgorithms(model=model, math=self.math)
         self.rbdalgos.set_frame_velocity_representation(self.representation)
         self.NDoF = self.rbdalgos.NDoF
-        return (
-            self.rbdalgos.forward_kinematics(
-                frame,
-                base_transform,
-                joint_positions,
-            )
-        ).array
+        return self.rbdalgos.forward_kinematics(
+            frame,
+            base_transform,
+            joint_positions,
+        )
 
     def jacobian(
         self,
@@ -199,7 +197,7 @@ class KinDynComputationsParametric:
         self.rbdalgos = RBDAlgorithms(model=model, math=self.math)
         self.rbdalgos.set_frame_velocity_representation(self.representation)
         self.NDoF = self.rbdalgos.NDoF
-        return self.rbdalgos.jacobian(frame, base_transform, joint_positions).array
+        return self.rbdalgos.jacobian(frame, base_transform, joint_positions)
 
     def relative_jacobian(
         self,
@@ -231,7 +229,7 @@ class KinDynComputationsParametric:
         self.rbdalgos = RBDAlgorithms(model=model, math=self.math)
         self.rbdalgos.set_frame_velocity_representation(self.representation)
         self.NDoF = self.rbdalgos.NDoF
-        return self.rbdalgos.relative_jacobian(frame, joint_positions).array
+        return self.rbdalgos.relative_jacobian(frame, joint_positions)
 
     def jacobian_dot(
         self,
@@ -270,7 +268,7 @@ class KinDynComputationsParametric:
         self.NDoF = self.rbdalgos.NDoF
         return self.rbdalgos.jacobian_dot(
             frame, base_transform, joint_positions, base_velocity, joint_velocities
-        ).array
+        )
 
     def CoM_position(
         self,
@@ -302,7 +300,7 @@ class KinDynComputationsParametric:
         self.rbdalgos = RBDAlgorithms(model=model, math=self.math)
         self.rbdalgos.set_frame_velocity_representation(self.representation)
         self.NDoF = self.rbdalgos.NDoF
-        return self.rbdalgos.CoM_position(base_transform, joint_positions).array
+        return self.rbdalgos.CoM_position(base_transform, joint_positions)
 
     def bias_force(
         self,
@@ -345,7 +343,7 @@ class KinDynComputationsParametric:
             base_velocity,
             joint_velocities,
             self.g,
-        ).array
+        )
 
     def coriolis_term(
         self,
@@ -389,7 +387,7 @@ class KinDynComputationsParametric:
             base_velocity,
             joint_velocities,
             torch.zeros(6),
-        ).array
+        )
 
     def gravity_term(
         self,
@@ -427,7 +425,7 @@ class KinDynComputationsParametric:
             torch.zeros(6),
             torch.zeros(self.NDoF),
             self.g,
-        ).array
+        )
 
     def get_total_mass(
         self, length_multiplier: torch.Tensor, densities: torch.Tensor

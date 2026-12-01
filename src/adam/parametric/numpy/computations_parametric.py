@@ -85,7 +85,7 @@ class KinDynComputationsParametric:
         self.rbdalgos.set_frame_velocity_representation(self.representation)
         self.NDoF = model.NDoF
         [M, _] = self.rbdalgos.crba(base_transform, joint_positions)
-        return M.array
+        return M
 
     def centroidal_momentum_matrix(
         self,
@@ -118,7 +118,7 @@ class KinDynComputationsParametric:
         self.rbdalgos.set_frame_velocity_representation(self.representation)
         self.NDoF = model.NDoF
         [_, Jcm] = self.rbdalgos.crba(base_transform, s)
-        return Jcm.array
+        return Jcm
 
     def forward_kinematics(
         self,
@@ -154,7 +154,7 @@ class KinDynComputationsParametric:
         self.NDoF = model.NDoF
         return self.rbdalgos.forward_kinematics(
             frame, base_transform, joint_positions
-        ).array.squeeze()
+        ).squeeze()
 
     def jacobian(
         self,
@@ -190,7 +190,7 @@ class KinDynComputationsParametric:
         self.NDoF = model.NDoF
         return self.rbdalgos.jacobian(
             frame, base_transform, joint_positions
-        ).array.squeeze()
+        ).squeeze()
 
     def relative_jacobian(
         self,
@@ -222,7 +222,7 @@ class KinDynComputationsParametric:
         self.rbdalgos = RBDAlgorithms(model=model, math=self.math)
         self.rbdalgos.set_frame_velocity_representation(self.representation)
         self.NDoF = model.NDoF
-        return self.rbdalgos.relative_jacobian(frame, joint_positions).array
+        return self.rbdalgos.relative_jacobian(frame, joint_positions)
 
     def jacobian_dot(
         self,
@@ -261,7 +261,7 @@ class KinDynComputationsParametric:
         self.NDoF = model.NDoF
         return self.rbdalgos.jacobian_dot(
             frame, base_transform, joint_positions, base_velocity, joint_velocities
-        ).array.squeeze()
+        ).squeeze()
 
     def CoM_position(
         self,
@@ -295,7 +295,7 @@ class KinDynComputationsParametric:
         self.NDoF = model.NDoF
         return self.rbdalgos.CoM_position(
             base_transform, joint_positions
-        ).array.squeeze()
+        ).squeeze()
 
     def bias_force(
         self,
@@ -338,7 +338,7 @@ class KinDynComputationsParametric:
             base_velocity,
             joint_velocities,
             self.g,
-        ).array.squeeze()
+        ).squeeze()
 
     def coriolis_term(
         self,
@@ -382,7 +382,7 @@ class KinDynComputationsParametric:
             base_velocity,
             joint_velocities,
             np.zeros(6),
-        ).array.squeeze()
+        ).squeeze()
 
     def gravity_term(
         self,
@@ -421,7 +421,7 @@ class KinDynComputationsParametric:
             np.zeros(6),
             np.zeros(self.NDoF),
             self.g,
-        ).array.squeeze()
+        ).squeeze()
 
     def get_total_mass(
         self, length_multiplier: np.ndarray, densities: np.ndarray

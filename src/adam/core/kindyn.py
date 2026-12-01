@@ -4,11 +4,11 @@ from __future__ import annotations
 
 from typing import Any
 
+import numpy as np
+
+from adam.core.array_api_math import ArrayAPIFactory, ArrayAPILike, ArrayAPISpatialMath
 from adam.core.constants import Representations
 from adam.core.rbd_algorithms import RBDAlgorithms
-from adam.core.tensor_dynamics import TensorDynamics
-from adam.core.tables import build_tables
-from adam.core.tensor_validation import validate_joint_model
 from adam.model import Model, build_model_factory
 from adam.model.kindyn_mixin import KinDynFactoryMixin
 
@@ -18,8 +18,8 @@ DEFAULT_GRAVITY = (0.0, 0.0, -9.80665, 0.0, 0.0, 0.0)
 class KinDynBase(KinDynFactoryMixin):
     """Backend-agnostic kinematics and dynamics of a floating-base robot.
 
-    The backend subclasses only provide the spatial math (used to parse the model) and the
-    array ops. All quantities accept arbitrary leading batch dimensions and are
+    The backend subclasses provide the array ops strategy (``_Ops``). All quantities accept
+    arbitrary leading batch dimensions (except on CasADi, whose matrices are 2-D) and are
     differentiable with the backend's autodiff.
 
     Methods that depend on the frame velocity representation take an optional
@@ -31,7 +31,7 @@ class KinDynBase(KinDynFactoryMixin):
     Attributes:
         NDoF: number of actuated joints.
         g: gravity as a spatial acceleration.
-        rbdalgos: reference (non-batched-optimized) algorithms, used for ``jacobian_dot``.
+        rbdalgos: rigid-body kinematics and dynamics algorithms instance.
     """
 
     def __init__(
@@ -40,27 +40,24 @@ class KinDynBase(KinDynFactoryMixin):
         joints_name_list: list[str] | None,
         root_link: str | None,
         gravity,
-        math,
         ops,
     ) -> None:
         self._ops = ops
-        self._factory = build_model_factory(description=description, math=math)
+        self._factory = build_model_factory(
+            description=description,
+            math=ArrayAPISpatialMath(
+                ArrayAPIFactory(ArrayAPILike, np, dtype=np.float64)
+            ),
+        )
         model = Model.build(
             factory=self._factory,
             joints_name_list=joints_name_list,
             root_link=root_link,
         )
-        self.rbdalgos = RBDAlgorithms(model=model, math=math)
         self._joints_name_list = model.actuated_joints
-        self._representation = Representations.MIXED_REPRESENTATION
-        self.g = ops.asarray(gravity)
-        self._build_engine(model)
-
-    def _build_engine(self, model: Model) -> None:
-        tables = build_tables(model)
-        validate_joint_model(model, tables)
-        self._engine = TensorDynamics(model, self._ops, tables)
+        self.rbdalgos = RBDAlgorithms(model=model, math=ops)
         self.NDoF = model.NDoF
+        self.g = ops.asarray(gravity)
 
     def set_frame_velocity_representation(
         self, representation: Representations
@@ -70,7 +67,6 @@ class KinDynBase(KinDynFactoryMixin):
         Args:
             representation (Representations): The representation of the velocity
         """
-        self._representation = representation
         self.rbdalgos.set_frame_velocity_representation(representation)
 
     def set_root_link(self, root_link: str) -> None:
@@ -85,14 +81,9 @@ class KinDynBase(KinDynFactoryMixin):
             root_link=root_link,
         )
         self.rbdalgos.set_root_link(model)
-        self._build_engine(model)
+        self.NDoF = model.NDoF
 
-    def _rep(self, representation: Representations | None) -> Representations:
-        return self._representation if representation is None else representation
-
-    def mass_matrix(
-        self, base_transform, joint_positions, representation=None
-    ):
+    def mass_matrix(self, base_transform, joint_positions, representation=None):
         """Returns the Mass Matrix computed with the CRBA
 
         Args:
@@ -103,8 +94,8 @@ class KinDynBase(KinDynFactoryMixin):
         Returns:
             M: Mass Matrix
         """
-        return self._engine.mass_matrix(
-            base_transform, joint_positions, self._rep(representation)
+        return self.rbdalgos.mass_matrix(
+            base_transform, joint_positions, representation
         )
 
     def centroidal_momentum_matrix(
@@ -120,8 +111,8 @@ class KinDynBase(KinDynFactoryMixin):
         Returns:
             Jcc: Centroidal Momentum matrix
         """
-        return self._engine.centroidal_momentum_matrix(
-            base_transform, joint_positions, self._rep(representation)
+        return self.rbdalgos.centroidal_momentum_matrix(
+            base_transform, joint_positions, representation
         )
 
     def forward_kinematics(self, frame: str, base_transform, joint_positions):
@@ -135,7 +126,7 @@ class KinDynBase(KinDynFactoryMixin):
         Returns:
             H: The fk represented as Homogenous transformation matrix
         """
-        return self._engine.forward_kinematics(frame, base_transform, joint_positions)
+        return self.rbdalgos.forward_kinematics(frame, base_transform, joint_positions)
 
     def link_poses(self, base_transform, joint_positions) -> dict:
         """Return root-to-link transforms for the whole model.
@@ -147,7 +138,7 @@ class KinDynBase(KinDynFactoryMixin):
         Returns:
             dict: link names mapped to their poses as homogenous transformation matrices
         """
-        return self._engine.link_poses(base_transform, joint_positions)
+        return self.rbdalgos.link_poses(base_transform, joint_positions)
 
     def jacobian(
         self, frame: str, base_transform, joint_positions, representation=None
@@ -163,8 +154,8 @@ class KinDynBase(KinDynFactoryMixin):
         Returns:
             J_tot: The Jacobian relative to the frame
         """
-        return self._engine.jacobian(
-            frame, base_transform, joint_positions, self._rep(representation)
+        return self.rbdalgos.jacobian(
+            frame, base_transform, joint_positions, representation
         )
 
     def relative_jacobian(self, frame: str, joint_positions, representation=None):
@@ -178,9 +169,7 @@ class KinDynBase(KinDynFactoryMixin):
         Returns:
             J: The Jacobian between the root and the frame
         """
-        return self._engine.relative_jacobian(
-            frame, joint_positions, self._rep(representation)
-        )
+        return self.rbdalgos.relative_jacobian(frame, joint_positions, representation)
 
     def jacobian_dot(
         self,
@@ -204,15 +193,14 @@ class KinDynBase(KinDynFactoryMixin):
         Returns:
             Jdot: The Jacobian derivative relative to the frame
         """
-        with self._ops.precision():
-            return self.rbdalgos.jacobian_dot(
-                frame,
-                base_transform,
-                joint_positions,
-                base_velocity,
-                joint_velocities,
-                self._rep(representation),
-            ).array
+        return self.rbdalgos.jacobian_dot(
+            frame,
+            base_transform,
+            joint_positions,
+            base_velocity,
+            joint_velocities,
+            representation,
+        )
 
     def CoM_position(self, base_transform, joint_positions):
         """Returns the CoM position
@@ -224,7 +212,7 @@ class KinDynBase(KinDynFactoryMixin):
         Returns:
             CoM: The CoM position
         """
-        return self._engine.CoM_position(base_transform, joint_positions)
+        return self.rbdalgos.CoM_position(base_transform, joint_positions)
 
     def CoM_jacobian(self, base_transform, joint_positions, representation=None):
         """Returns the CoM Jacobian
@@ -237,8 +225,8 @@ class KinDynBase(KinDynFactoryMixin):
         Returns:
             Jcom: The CoM Jacobian
         """
-        return self._engine.CoM_jacobian(
-            base_transform, joint_positions, self._rep(representation)
+        return self.rbdalgos.CoM_jacobian(
+            base_transform, joint_positions, representation
         )
 
     def bias_force(
@@ -262,13 +250,13 @@ class KinDynBase(KinDynFactoryMixin):
         Returns:
             h: the bias force
         """
-        return self._engine.rnea(
+        return self.rbdalgos.rnea(
             base_transform,
             joint_positions,
             base_velocity,
             joint_velocities,
             self.g,
-            self._rep(representation),
+            representation,
         )
 
     def coriolis_term(
@@ -292,13 +280,13 @@ class KinDynBase(KinDynFactoryMixin):
         Returns:
             C: the Coriolis term
         """
-        return self._engine.rnea(
+        return self.rbdalgos.rnea(
             base_transform,
             joint_positions,
             base_velocity,
             joint_velocities,
             self._ops.zeros((6,)),
-            self._rep(representation),
+            representation,
         )
 
     def gravity_term(self, base_transform, joint_positions, representation=None):
@@ -313,16 +301,16 @@ class KinDynBase(KinDynFactoryMixin):
         Returns:
             G: the gravity term
         """
-        return self._engine.rnea(
+        return self.rbdalgos.rnea(
             base_transform,
             joint_positions,
             self._ops.zeros((6,)),
             self._ops.zeros((self.NDoF,)),
             self.g,
-            self._rep(representation),
+            representation,
         )
 
-    def get_total_mass(self) -> float:
+    def get_total_mass(self):
         """Returns the total mass of the robot
 
         Returns:
@@ -359,14 +347,14 @@ class KinDynBase(KinDynFactoryMixin):
         Returns:
             The base acceleration and the joint accelerations
         """
-        return self._engine.aba(
+        return self.rbdalgos.aba(
             base_transform,
             joint_positions,
             base_velocity,
             joint_velocities,
             joint_torques,
             self.g,
-            self._rep(representation),
-            external_wrenches,
-            check_singular,
+            external_wrenches=external_wrenches,
+            representation=representation,
+            check_singular=check_singular,
         )

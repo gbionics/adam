@@ -131,19 +131,26 @@ def test_aba_batched_external_wrench_matches_unbatched(adapter, batch):
 
 
 @pytest.mark.parametrize("batch", [(), (16,)], ids=str)
-def test_static_tables_are_not_mutated(adapter, batch):
-    engine = adapter.kd._engine
-    tables = [v for v in vars(engine).values() if hasattr(v, "dtype") and hasattr(v, "shape")]
-    tables += [t for v in vars(engine).values() if isinstance(v, list) for t in v]
-    before = [adapter.to_np(t).copy() for t in tables]
+def test_static_model_data_are_not_mutated(adapter, batch):
+    engine = adapter.kd.rbdalgos
+    arrays = [
+        v for v in vars(engine).values() if hasattr(v, "dtype") and hasattr(v, "shape")
+    ]
+    arrays += [
+        item
+        for value in vars(engine).values()
+        if isinstance(value, list)
+        for item in value
+    ]
+    before = [adapter.to_np(array).copy() for array in arrays]
     args = adapter.inputs(make_state(np.random.default_rng(1), batch))
     for rep in REPRESENTATIONS:
         adapter.kd.set_frame_velocity_representation(rep)
         adapter.kd.mass_matrix(args[0], args[1])
         adapter.kd.aba(*args)
         adapter.kd.aba(*args, external_wrenches={FRAME: adapter.to(np.ones(6))})
-    for table, expected in zip(tables, before):
-        np.testing.assert_array_equal(adapter.to_np(table), expected)
+    for array, expected in zip(arrays, before):
+        np.testing.assert_array_equal(adapter.to_np(array), expected)
 
 
 @pytest.mark.parametrize("backend", ["jax", "torch"])

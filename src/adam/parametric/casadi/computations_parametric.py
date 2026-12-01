@@ -79,7 +79,7 @@ class KinDynComputationsParametric:
         return cs.Function(
             "M",
             [T_b, s, self.length_multiplier, self.densities],
-            [M.array],
+            [M],
             self.f_opts,
         )
 
@@ -95,7 +95,7 @@ class KinDynComputationsParametric:
         return cs.Function(
             "Jcm",
             [T_b, s, self.length_multiplier, self.densities],
-            [Jcm.array],
+            [Jcm],
             self.f_opts,
         )
 
@@ -114,7 +114,7 @@ class KinDynComputationsParametric:
         return cs.Function(
             "T_fk",
             [T_b, s, self.length_multiplier, self.densities],
-            [T_fk.array],
+            [T_fk],
             self.f_opts,
         )
 
@@ -133,7 +133,7 @@ class KinDynComputationsParametric:
         return cs.Function(
             "J_tot",
             [T_b, s, self.length_multiplier, self.densities],
-            [J_tot.array],
+            [J_tot],
             self.f_opts,
         )
 
@@ -149,7 +149,7 @@ class KinDynComputationsParametric:
         s = cs.SX.sym("s", self.NDoF)
         J = self.rbdalgos.relative_jacobian(frame, s)
         return cs.Function(
-            "J", [s, self.length_multiplier, self.densities], [J.array], self.f_opts
+            "J", [s, self.length_multiplier, self.densities], [J], self.f_opts
         )
 
     def jacobian_dot_fun(self, frame: str) -> cs.Function:
@@ -178,7 +178,7 @@ class KinDynComputationsParametric:
                 self.length_multiplier,
                 self.densities,
             ],
-            [J_dot.array],
+            [J_dot],
             self.f_opts,
         )
 
@@ -194,7 +194,7 @@ class KinDynComputationsParametric:
         return cs.Function(
             "CoM_pos",
             [T_b, s, self.length_multiplier, self.densities],
-            [com_pos.array],
+            [com_pos],
             self.f_opts,
         )
 
@@ -213,7 +213,7 @@ class KinDynComputationsParametric:
         return cs.Function(
             "h",
             [T_b, s, v_b, s_dot, self.length_multiplier, self.densities],
-            [h.array],
+            [h],
             self.f_opts,
         )
 
@@ -233,7 +233,7 @@ class KinDynComputationsParametric:
         return cs.Function(
             "C",
             [T_b, q, v_b, q_dot, self.length_multiplier, self.densities],
-            [C.array],
+            [C],
             self.f_opts,
         )
 
@@ -251,7 +251,7 @@ class KinDynComputationsParametric:
         return cs.Function(
             "G",
             [T_b, q, self.length_multiplier, self.densities],
-            [G.array],
+            [G],
             self.f_opts,
         )
 

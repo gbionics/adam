@@ -18,6 +18,21 @@ def setup_test(tests_setup) -> KinDynComputations | RobotCfg | State:
     return adam_kin_dyn, robot_cfg, state
 
 
+def test_casadi_uses_single_unified_model_and_algorithms():
+    kd = KinDynComputations("tests/resources/stickbot.urdf")
+    assert kd.model is kd.rbdalgos.model
+
+    jacobian_dot = kd.jacobian_dot(
+        "l_sole",
+        np.eye(4),
+        np.zeros(kd.NDoF),
+        np.zeros(6),
+        np.zeros(kd.NDoF),
+    )
+    assert jacobian_dot.shape == (6, 6 + kd.NDoF)
+    assert kd.get_total_mass() > 0
+
+
 def test_mass_matrix(setup_test):
     adam_kin_dyn, robot_cfg, state = setup_test
     idyn_mass_matrix = robot_cfg.idyn_function_values.mass_matrix
