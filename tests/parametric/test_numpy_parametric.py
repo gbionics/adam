@@ -155,3 +155,55 @@ def test_gravity_term(setup_test):
         state.H, state.joints_pos, original_length, original_density
     )
     assert np.allclose(idyn_gravity, adam_gravity, atol=1e-4)
+
+
+def test_parametric_caches_urdf_and_preserves_state(setup_test, monkeypatch):
+    import urdf_parser_py.urdf
+
+    adam_kin_dyn, robot_cfg, state, original_density, original_length = setup_test
+    fresh = KinDynComputationsParametric(
+        robot_cfg.model_path,
+        robot_cfg.joints_name_list,
+        adam_kin_dyn.links_name_list,
+    )
+    assert fresh.NDoF == len(robot_cfg.joints_name_list)
+    assert np.allclose(fresh.get_original_densities(), original_density, atol=1e-5)
+
+    algos_before = fresh.rbdalgos
+    monkeypatch.setattr(
+        urdf_parser_py.urdf.URDF,
+        "from_xml_string",
+        lambda *a, **k: pytest.fail("URDF should not be re-parsed per query"),
+    )
+
+    M_nominal = fresh.mass_matrix(
+        state.H, state.joints_pos, original_length, original_density
+    )
+    fk_nominal = fresh.forward_kinematics(
+        "head", state.H, state.joints_pos, original_length, original_density
+    )
+    M_scaled = fresh.mass_matrix(
+        state.H,
+        state.joints_pos,
+        np.asarray(original_length) * 1.25,
+        np.asarray(original_density) * 1.1,
+    )
+    fk_scaled = fresh.forward_kinematics(
+        "head",
+        state.H,
+        state.joints_pos,
+        np.asarray(original_length) * 1.25,
+        np.asarray(original_density) * 1.1,
+    )
+    M_nominal_again = fresh.mass_matrix(
+        state.H, state.joints_pos, original_length, original_density
+    )
+    fk_nominal_again = fresh.forward_kinematics(
+        "head", state.H, state.joints_pos, original_length, original_density
+    )
+
+    assert fresh.rbdalgos is algos_before
+    assert not np.allclose(M_scaled, M_nominal)
+    assert not np.allclose(fk_scaled, fk_nominal)
+    np.testing.assert_allclose(M_nominal_again, M_nominal, atol=1e-12)
+    np.testing.assert_allclose(fk_nominal_again, fk_nominal, atol=1e-12)

@@ -167,3 +167,30 @@ def test_gravity_term(setup_test):
         state.H, state.joints_pos, original_length, original_density
     )
     assert np.allclose(idyn_gravity, to_numpy(adam_gravity), atol=1e-4)
+
+
+def test_parametric_gradients_match_finite_differences(setup_test):
+    adam_kin_dyn, _, state, original_density, _ = setup_test
+    device = state.H.device
+    lm = torch.tensor([1.15], dtype=torch.float64, device=device, requires_grad=True)
+    d = torch.tensor(
+        original_density, dtype=torch.float64, device=device, requires_grad=True
+    )
+
+    def objective(length_mult, dens):
+        M = adam_kin_dyn.mass_matrix(state.H, state.joints_pos, length_mult, dens)
+        H_head = adam_kin_dyn.forward_kinematics(
+            "head", state.H, state.joints_pos, length_mult, dens
+        )
+        return M.sum() + H_head[:3, 3].sum()
+
+    loss = objective(lm, d)
+    loss.backward()
+
+    eps = 1e-6
+    with torch.no_grad():
+        fd_lm = (objective(lm + eps, d) - objective(lm - eps, d)).item() / (2 * eps)
+        fd_d = (objective(lm, d + eps) - objective(lm, d - eps)).item() / (2 * eps)
+
+    np.testing.assert_allclose(to_numpy(lm.grad), [fd_lm], rtol=1e-5, atol=1e-6)
+    np.testing.assert_allclose(to_numpy(d.grad), [fd_d], rtol=1e-5, atol=1e-6)

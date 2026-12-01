@@ -15,6 +15,13 @@ class URDFParametricModelFactory(ModelFactory):
         ModelFactory: the Model factory
     """
 
+    @staticmethod
+    def _parse_urdf(path: str):
+        """Parse a URDF file path or XML string once, stripping ignored sensor tags."""
+        resource_roots = URDFModelFactory._infer_resource_roots(path)
+        xml_string = urdf_remove_sensors_tags(get_xml_string(path))
+        return urdf_parser_py.urdf.URDF.from_xml_string(xml_string), resource_roots
+
     # TODO: path can be either a path and an urdf-string, leaving path for back compatibility, to be changed to meaningfull name
     def __init__(
         self,
@@ -23,27 +30,40 @@ class URDFParametricModelFactory(ModelFactory):
         links_name_list: list,
         length_multiplier,
         densities,
+        *,
+        urdf_desc=None,
+        resource_roots=None,
+        build_visuals: bool = True,
     ):
         self.math = math
-        self.resource_roots = URDFModelFactory._infer_resource_roots(path)
-        xml_string = get_xml_string(path)
         self.links_name_list = links_name_list
-
-        # Read URDF, but before passing it to urdf_parser_py get rid of all sensor tags
-        # sensor tags are valid elements of URDF (see ),
-        # but they are ignored by urdf_parser_py, that complains every time it sees one.
-        # As there is nothing to be fixed in the used models, and it is not useful
-        # to have a useless and noisy warning, let's remove before hands all the sensor elements,
-        # that anyhow are not parser by urdf_parser_py or adam
-        # See https://github.com/ami-iit/ADAM/issues/59
-        xml_string_without_sensors_tags = urdf_remove_sensors_tags(xml_string)
-
-        self.urdf_desc = urdf_parser_py.urdf.URDF.from_xml_string(
-            xml_string_without_sensors_tags
-        )
+        self._build_visuals = build_visuals
+        if urdf_desc is None:
+            urdf_desc, parsed_roots = self._parse_urdf(path)
+            if resource_roots is None:
+                resource_roots = parsed_roots
+        self.urdf_desc = urdf_desc
+        self.resource_roots = resource_roots if resource_roots is not None else ()
+        self._links_by_name = {link.name: link for link in self.urdf_desc.links}
+        self._param_index = {name: i for i, name in enumerate(links_name_list)}
+        self._parametric_links: dict[str, ParametricLink] = {}
         self.name = self.urdf_desc.name
         self.length_multiplier = length_multiplier
         self.densities = densities
+
+    def _get_parametric_link(self, link_name: str) -> ParametricLink:
+        link = self._parametric_links.get(link_name)
+        if link is None:
+            index_link = self._param_index[link_name]
+            link = ParametricLink(
+                self._links_by_name[link_name],
+                self.math,
+                self.length_multiplier[index_link],
+                self.densities[index_link],
+                build_visuals=self._build_visuals,
+            )
+            self._parametric_links[link_name] = link
+        return link
 
     def get_joints(self) -> list[Joint]:
         """
@@ -76,16 +96,10 @@ class URDFParametricModelFactory(ModelFactory):
         Returns:
             StdJoint/ParametricJoint: our joint representation
         """
-        if joint.parent in self.links_name_list:
-            index_link = self.links_name_list.index(joint.parent)
-            link_parent = self.get_element_by_name(joint.parent)
-            parent_link_parametric = ParametricLink(
-                link_parent,
-                self.math,
-                self.length_multiplier[index_link],
-                self.densities[index_link],
+        if joint.parent in self._param_index:
+            return ParametricJoint(
+                joint, self.math, self._get_parametric_link(joint.parent)
             )
-            return ParametricJoint(joint, self.math, parent_link_parametric)
 
         return StdJoint(joint, self.math)
 
@@ -97,36 +111,16 @@ class URDFParametricModelFactory(ModelFactory):
         Returns:
             StdLink/ParametricLink: our link representation
         """
-        if link.name in self.links_name_list:
-            index_link = self.links_name_list.index(link.name)
-            return ParametricLink(
-                link,
-                self.math,
-                self.length_multiplier[index_link],
-                self.densities[index_link],
-            )
-        visuals = [
-            normalize_urdf_visual(
-                visual, math=self.math, resource_roots=self.resource_roots
-            )
-            for visual in link.visuals
-        ]
+        if link.name in self._param_index:
+            return self._get_parametric_link(link.name)
+        visuals = (
+            [
+                normalize_urdf_visual(
+                    visual, math=self.math, resource_roots=self.resource_roots
+                )
+                for visual in link.visuals
+            ]
+            if self._build_visuals
+            else []
+        )
         return StdLink(link, self.math, visuals=visuals)
-
-    def get_element_by_name(self, link_name):
-        """
-        Args:
-            link_name (Link): the link name
-
-        Returns:
-            Link: the urdf parser link object associated to the link name
-        """
-        link_list = [
-            corresponding_link
-            for corresponding_link in self.urdf_desc.links
-            if corresponding_link.name == link_name
-        ]
-        if len(link_list) != 0:
-            return link_list[0]
-        else:
-            return None

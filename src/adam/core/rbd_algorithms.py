@@ -17,7 +17,8 @@ body-fixed base velocities and converted to the requested
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+import copy
+from dataclasses import dataclass, replace
 from typing import Any, Callable
 
 import numpy as np
@@ -102,6 +103,33 @@ class RBDAlgorithms:
             name: self._frame_on_path(attachment)
             for name, attachment in data.frames.items()
         }
+
+    def with_parameters(
+        self,
+        *,
+        origin,
+        inertia,
+        mass,
+        com,
+        frame_offsets: dict[str, Any] | None = None,
+    ) -> RBDAlgorithms:
+        """Return a shallow view rebound to updated link/joint parameter arrays."""
+        cloned = copy.copy(self)
+        cloned._joints = self._joints.with_origin(origin)
+        cloned._inertia = inertia
+        cloned._com = com
+        cloned._total_mass = mass.sum()
+        cloned._com_weight = mass / self.ops.asarray(cloned._total_mass).reshape(())
+        if frame_offsets:
+            cloned._frames = {
+                name: (
+                    replace(frame, offset=frame_offsets[name])
+                    if name in frame_offsets
+                    else frame
+                )
+                for name, frame in self._frames.items()
+            }
+        return cloned
 
     def _frame_on_path(self, attachment: FrameAttachment) -> _Frame:
         path = self._data.root_path(attachment.node)
@@ -678,6 +706,13 @@ class _JointTransforms:
         self._w_cross_v, self._axial = const(np.cross(w, v)), const(axial)
         self._eye3 = const(np.eye(3))
         self._node_dof = ops.index(dof)  # the extra index num_dofs reads a zero
+
+    def with_origin(self, origin) -> _JointTransforms:
+        """Return a shallow view with updated static joint origin transforms."""
+        cloned = copy.copy(self)
+        cloned._R0 = origin[:, :3, :3]
+        cloned._p0 = origin[:, :3, 3]
+        return cloned
 
     def node_values(self, values):
         """Gather DoF values (..., n) into node order (..., N); non-actuated nodes get zero."""

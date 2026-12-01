@@ -1,8 +1,11 @@
 import numpy as np
 import pytest
 from conftest import RobotCfg, State
+from jax import config
 
 from adam.parametric.jax import KinDynComputationsParametric
+
+config.update("jax_enable_x64", True)
 
 
 @pytest.fixture(scope="module")
@@ -154,3 +157,33 @@ def test_gravity_term(setup_test):
         state.H, state.joints_pos, original_length, original_density
     )
     assert np.allclose(idyn_gravity, adam_gravity, atol=1e-4)
+
+
+def test_parametric_jit_and_grad_match_finite_differences(setup_test):
+    import jax
+    import jax.numpy as jnp
+
+    adam_kin_dyn, _, state, original_density, _ = setup_test
+    H = jnp.asarray(state.H)
+    q = jnp.asarray(state.joints_pos)
+    lm = jnp.array([1.15], dtype=jnp.float64)
+    d = jnp.array(original_density, dtype=jnp.float64)
+
+    def objective(length_mult, dens):
+        M = adam_kin_dyn.mass_matrix(H, q, length_mult, dens)
+        H_head = adam_kin_dyn.forward_kinematics("head", H, q, length_mult, dens)
+        return jnp.sum(M) + jnp.sum(H_head[:3, 3])
+
+    val, (grad_lm, grad_d) = jax.jit(jax.value_and_grad(objective, argnums=(0, 1)))(
+        lm, d
+    )
+    np.testing.assert_allclose(
+        np.asarray(val), np.asarray(objective(lm, d)), rtol=1e-12
+    )
+
+    eps = 1e-6
+    fd_lm = float(objective(lm + eps, d) - objective(lm - eps, d)) / (2 * eps)
+    fd_d = float(objective(lm, d + eps) - objective(lm, d - eps)) / (2 * eps)
+
+    np.testing.assert_allclose(np.asarray(grad_lm), [fd_lm], rtol=1e-5, atol=1e-6)
+    np.testing.assert_allclose(np.asarray(grad_d), [fd_d], rtol=1e-5, atol=1e-6)

@@ -36,12 +36,15 @@ class ParametricLink(Link):
         math: SpatialMath,
         length_multiplier,
         densities,
+        build_visuals: bool = True,
     ):
         self.math = math
         self.name = link.name
         self.length_multiplier = length_multiplier
         self.densities = densities
-        self.original_visual = copy.deepcopy(link.visual)
+        self.original_visual = (
+            copy.deepcopy(link.visual) if build_visuals else link.visual
+        )
         self.visuals = []
         self.geometry_type, self.visual_data = self.get_geometry(self.original_visual)
         original_volume, _ = self.compute_volume(length_multiplier=1.0)
@@ -57,8 +60,9 @@ class ParametricLink(Link):
         self.inertial = Inertial(
             mass=self.mass, inertia=inertia_parametric, origin=origin
         )
-        self.collisions = copy.deepcopy(link.collisions)
-        self.update_visuals()
+        self.collisions = copy.deepcopy(link.collisions) if build_visuals else []
+        if build_visuals:
+            self.update_visuals()
 
     def get_principal_length(self):
         """Method computing the principal link length, i.e. the dimension in which the kinematic chain grows"""
