@@ -256,6 +256,27 @@ def test_set_root_link_keeps_the_frame_velocity_representation():
         kd.jacobian("tool", H, q, Representations.BODY_FIXED_REPRESENTATION),
     )
 
+@pytest.mark.parametrize("kind", ["revolute", "prismatic"])
+def test_joint_homogeneous_moves_along_the_joint_axis(kind):
+    from scipy.spatial.transform import Rotation
+
+    from adam.numpy import KinDynComputations
+
+    joint = next(
+        j for j in KinDynComputations(URDF, JOINTS).model.joints.values() if j.type == kind
+    )
+    q = 0.7
+    H0 = np.asarray(joint.origin_transform())
+    axis = np.asarray(joint.axis).ravel()
+    H = np.asarray(joint.homogeneous(np.asarray(q)))
+
+    if kind == "revolute":
+        R, p = H0[:3, :3] @ Rotation.from_rotvec(q * axis).as_matrix(), H0[:3, 3]
+    else:
+        R, p = H0[:3, :3], H0[:3, 3] + q * H0[:3, :3] @ axis
+    np.testing.assert_allclose(H[:3, :3], R, atol=1e-12)
+    np.testing.assert_allclose(H[:3, 3], p, atol=1e-12)
+
 def test_rounded_joint_axis_gives_rigid_and_consistent_dynamics():
     """Axes rounded in model files (0.965926 for cos 15 deg) are normalized."""
     from adam.numpy import KinDynComputations

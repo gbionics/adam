@@ -29,7 +29,7 @@ class ParametricJoint(Joint):
             parent=parent_link.name,
             child=joint.child,
             type=joint.joint_type,
-            axis=None if joint.axis is None else math.asarray(joint.axis),
+            axis=joint.axis,
             origin=self.modify(parent_link.link_offset),
             limit=Limits.resolve(joint.limit, joint.joint_type),
             idx=idx,

@@ -21,7 +21,7 @@ class StdJoint(Joint):
             parent=joint.parent,
             child=joint.child,
             type=joint.joint_type,
-            axis=None if joint.axis is None else math.asarray(joint.axis),
+            axis=joint.axis,
             origin=(
                 Pose.zero(math)
                 if joint.origin is None

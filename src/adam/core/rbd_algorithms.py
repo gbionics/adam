@@ -18,7 +18,6 @@ body-fixed base velocities and converted to the requested
 from __future__ import annotations
 
 import copy
-from dataclasses import dataclass, replace
 from typing import Any, Callable
 
 import numpy as np
@@ -26,26 +25,8 @@ import numpy as np
 from adam.core.backends import _Ops
 from adam.core.constants import Representations
 from adam.core.spatial_math import SpatialAlgebra
-from adam.model.model import NO_DOF, FrameAttachment, ModelData
-
-
-@dataclass(frozen=True)
-class _Frame:
-    path: Any  # (d,) nodes from the root to the node the frame is rigidly attached to
-    offset: Any  # (4, 4) node-to-frame transform
-    S: Any  # (d, 6) motion subspaces of the path nodes
-    dof_columns: Any  # (d, n) one where path node k carries DoF j
-    joint_dofs: tuple[int, ...]
-    node_selector: Any  # (N, 1) one at the node the frame is attached to
-
-
-@dataclass(frozen=True)
-class _Pivot:
-    """Joint-space terms of one ABA level: ``U = IA S``, ``1 / (S^T U)`` and ``u``."""
-
-    U: Any
-    inv_D: Any
-    u: Any
+from adam.core.tree_components import ABAPivot, FrameChain, JointTransforms
+from adam.model.model import NO_DOF, ModelData
 
 
 class RBDAlgorithms:
@@ -70,7 +51,7 @@ class RBDAlgorithms:
         self.frame_velocity_representation = frame_velocity_representation
         self.NDoF = data.num_dofs
         self._data = data
-        self._joints = _JointTransforms(data, ops)
+        self._joints = JointTransforms(data, ops)
 
         const, index = ops.const, ops.index
         chain = data.dof_chain[data.node_of_dof]  # (n, n): DoF j moves joint i
@@ -88,7 +69,7 @@ class RBDAlgorithms:
         self._strict_chain = const(chain & ~np.eye(data.num_dofs, dtype=bool))
         self._eye_dofs = const(np.eye(data.num_dofs))
         self._frames = {
-            name: self._frame_on_path(attachment)
+            name: FrameChain.from_attachment(attachment, data, self.spatial)
             for name, attachment in data.frames.items()
         }
 
@@ -122,27 +103,13 @@ class RBDAlgorithms:
         if frame_offsets:
             cloned._frames = {
                 name: (
-                    replace(frame, offset=frame_offsets[name])
+                    frame.with_offset(frame_offsets[name])
                     if name in frame_offsets
                     else frame
                 )
                 for name, frame in self._frames.items()
             }
         return cloned
-
-    def _frame_on_path(self, attachment: FrameAttachment) -> _Frame:
-        path = self._data.root_path(attachment.node)
-        dofs = self._data.dof_of_node[path]
-        return _Frame(
-            path=self.ops.index(path),
-            offset=attachment.offset,
-            S=self.ops.const(self._data.S[path]),
-            dof_columns=self.ops.const(dofs[:, None] == np.arange(self._data.num_dofs)),
-            joint_dofs=tuple(int(dof) for dof in dofs),
-            node_selector=self.ops.const(
-                np.arange(len(self._data.names))[:, None] == attachment.node
-            ),
-        )
 
     @property
     def model_data(self) -> ModelData:
@@ -160,7 +127,7 @@ class RBDAlgorithms:
     def forward_kinematics(self, frame: str, base_transform, joint_positions):
         H, q = self._prepare(base_transform, joint_positions)
         f = self._frame(frame)
-        return self.ops.output(self.mm(H, self._frame_pose(f, self._path_poses(f, q))))
+        return self.ops.output(self.mm(H, f.pose(f.path_poses(self._joints, q))))
 
     def link_poses(self, base_transform, joint_positions) -> dict[str, Any]:
         H, q = self._prepare(base_transform, joint_positions)
@@ -189,9 +156,9 @@ class RBDAlgorithms:
         q = self.ops.asarray(joint_positions)
         rep = self._rep(representation)
         f = self._frame(frame)
-        poses = self._path_poses(f, q)
-        T = self._frame_pose(f, poses)
-        J = self._joint_jacobian(f, poses, self.spatial.adjoint_inverse(T))
+        poses = f.path_poses(self._joints, q)
+        T = f.pose(poses)
+        J = f.joint_jacobian(poses, self.spatial.adjoint_inverse(T))
         return self.ops.output(self.mm(self._from_body(T, rep), J))
 
     def jacobian_dot(
@@ -209,8 +176,8 @@ class RBDAlgorithms:
             )
             rep = self._rep(representation)
             f = self._frame(frame)
-            path_poses = self._path_poses(f, q)
-            B_H_L = self._frame_pose(f, path_poses)
+            path_poses = f.path_poses(self._joints, q)
+            B_H_L = f.pose(path_poses)
             L_H_B = self.spatial.homogeneous_inverse(B_H_L)
             B_v_C = self.mv(self._to_body(H, rep), nu)
             v = self.mv(self.spatial.adjoint(L_H_B), B_v_C)
@@ -221,11 +188,8 @@ class RBDAlgorithms:
             joint_jacobians = [None] * self._data.num_dofs
             joint_jacobian_dots = [None] * self._data.num_dofs
 
-            for path_index, dof in enumerate(f.joint_dofs):
-                if dof == NO_DOF:
-                    continue
+            for path_index, dof, S in f.actuated_path():
                 L_H_j = self.mm(L_H_B, path_poses[path_index])
-                S = f.S[path_index]
                 J_j = self.mv(self.spatial.adjoint(L_H_j), S)
                 v = v + J_j * qd[..., dof, None]
                 J_dot_j = self.mv(self.spatial.adjoint_derivative(L_H_j, v), S)
@@ -497,7 +461,7 @@ class RBDAlgorithms:
             return self.spatial.adjoint(H)
         raise NotImplementedError(f"Unknown frame velocity representation: {rep}")
 
-    def _frame(self, name: str) -> _Frame:
+    def _frame(self, name: str) -> FrameChain:
         if name in self._frames:
             return self._frames[name]
         raise ValueError(f"{name} is not in the robot model.")
@@ -548,11 +512,11 @@ class RBDAlgorithms:
     # -------------------------------------------------------------- kinematics
     def _jacobian(self, frame: str, H, q, rep: Representations):
         f = self._frame(frame)
-        poses = self._path_poses(f, q)
-        T = self._frame_pose(f, poses)
+        poses = f.path_poses(self._joints, q)
+        T = f.pose(poses)
         L_X_B = self.spatial.adjoint_inverse(T)
         base = self.mm(L_X_B, self._to_body(H, rep))
-        J = self.ops.cat([base, self._joint_jacobian(f, poses, L_X_B)], -1)
+        J = self.ops.cat([base, f.joint_jacobian(poses, L_X_B)], -1)
         return self.mm(self._from_body(self.mm(H, T), rep), J)
 
     def _base_poses(self, q):
@@ -568,17 +532,6 @@ class RBDAlgorithms:
         # the root has no joint, so its local pose is the identity
         return self.ops.cat(self._propagate(local[..., :1, :, :], 2, step), -3)
 
-    def _path_poses(self, frame: _Frame, q) -> list:
-        """Base-frame poses of the nodes on the root path of ``frame``, root first."""
-        local = self.spatial.homogeneous(*self._joints.poses(q, frame.path))
-        poses = [local[..., 0, :, :]]
-        for k in range(1, local.shape[-3]):
-            poses.append(self.mm(poses[-1], local[..., k, :, :]))
-        return poses
-
-    def _frame_pose(self, frame: _Frame, path_poses: list):
-        return self.mm(path_poses[-1], frame.offset)
-
     def _transform_point(self, T, x):
         return self.mv(T[..., :3, :3], x) + T[..., :3, 3]
 
@@ -587,13 +540,6 @@ class RBDAlgorithms:
         R, p = poses[..., :3, :3], poses[..., :3, 3]
         axes = self.spatial.transform_motion(R, p, self._S)
         return self.ops.swap(axes[..., self._node_of_dof, :])
-
-    def _joint_jacobian(self, frame: _Frame, path_poses: list, L_X_B):
-        """Joint columns of the body-fixed Jacobian of ``frame``."""
-        poses = self.ops.cat([pose[..., None, :, :] for pose in path_poses], -3)
-        R, p = poses[..., :3, :3], poses[..., :3, 3]
-        axes = self.spatial.transform_motion(R, p, frame.S)
-        return self.mm(L_X_B, self.mm(self.ops.swap(axes), frame.dof_columns))
 
     # ----------------------------------------------------------------- inertia
     def _composite_rigid_bodies(self, q):
@@ -674,12 +620,10 @@ class RBDAlgorithms:
         total = self.ops.zeros(tuple(q.shape[:-1]) + (len(self._data.names), 6))
         for name, wrench in wrenches.items():
             frame = self._frame(name)
-            T = self._frame_pose(frame, self._path_poses(frame, q))
+            T = frame.pose(frame.path_poses(self._joints, q))
             C_X_L = self._from_body(self.mm(H, T), rep)
             frame_force = self.mv(self.ops.swap(C_X_L), self.ops.asarray(wrench))
-            L_X_node = self.spatial.adjoint_inverse(frame.offset)
-            node_force = self.mv(self.ops.swap(L_X_node), frame_force)
-            total = total + frame.node_selector * node_force[..., None, :]
+            total = total + frame.force_on_node(frame_force)
         return total
 
     def _articulated_bodies(self, X, c, bias, tau_nodes, check_singular: bool):
@@ -691,25 +635,23 @@ class RBDAlgorithms:
         pivots = {}
         for d in range(len(levels) - 1, 0, -1):
             level = levels[d]
-            S, mask = self._S[level], self._dof_mask[level]
-            U = self.mv(IA[d], S)
-            D = (S * U).sum(-1)
-            if check_singular and self.ops.any((D == 0) & (mask > 0)):
+            mask = self._dof_mask[level]
+            pivot = ABAPivot.from_level(
+                IA[d], pA[d], self._S[level], mask, tau_nodes[..., level], self.spatial
+            )
+            if check_singular and self.ops.any((pivot.D == 0) & (mask > 0)):
                 raise np.linalg.LinAlgError(
                     "Singular matrix: zero articulated-body inertia along a joint axis."
                 )
-            # nodes without a DoF get U = 0 and inv_D = 0, so they only propagate inertia
-            inv_D = mask / (D + 1 - mask)
-            u = tau_nodes[..., level] - (S * pA[d]).sum(-1)
-            Ia = IA[d] - inv_D[..., None, None] * U[..., :, None] * U[..., None, :]
-            pa = pA[d] + self.mv(Ia, c[..., level, :]) + U * (inv_D * u)[..., None]
+            Ia = pivot.articulated_inertia(IA[d])
+            pa = pivot.articulated_bias(pA[d], Ia, c[..., level, :], self.spatial)
             Xd = X[..., level, :, :]
             XTd = self.ops.swap(Xd)
             IA[d - 1] = IA[d - 1] + self._sum_into_parents(
                 d, self.mm(XTd, self.mm(Ia, Xd)), 2
             )
             pA[d - 1] = pA[d - 1] + self._sum_into_parents(d, self.mv(XTd, pa), 1)
-            pivots[d] = _Pivot(U, inv_D, u)
+            pivots[d] = pivot
         return IA[0][..., 0, :, :], pA[0][..., 0, :], pivots
 
     def _joint_accelerations(self, X, c, base_acc, pivots: dict):
@@ -720,7 +662,7 @@ class RBDAlgorithms:
         def step(d, parent):
             level, pivot = levels[d], pivots[d]
             a = self.mv(X[..., level, :, :], parent) + c[..., level, :]
-            qdd.append(pivot.inv_D * (pivot.u - (pivot.U * a).sum(-1)))
+            qdd.append(pivot.joint_acceleration(a))
             return a + self._S[level] * qdd[-1][..., None]
 
         self._propagate(base_acc[..., None, :], 1, step)
@@ -737,52 +679,3 @@ class RBDAlgorithms:
             else self.spatial.adjoint_derivative(H, nu)
         )
         return self.mv(C_X_B, acc_b) + self.mv(X_dot, nu_b)
-
-
-class _JointTransforms:
-    """Parent-to-child joint poses ``H0 exp(q S^)`` of every tree node.
-
-    With ``S = (v, w)``, ``K = skew(w)`` and a unit ``w`` (or ``w = 0`` for prismatic
-    joints), the screw exponential is ``R = I + sin(q) K + (1 - cos(q)) K^2`` and
-    ``p = (I - R) (w x v) + q c``, where ``c`` is the translation along the screw axis.
-    """
-
-    def __init__(self, data: ModelData, ops):
-        self.ops = ops
-        v, w = data.S[:, :3], data.S[:, 3:]
-        K = SpatialAlgebra.skew_matrix(w)
-        prismatic = ~w.any(-1, keepdims=True)
-        axial = np.where(prismatic, v, (w * v).sum(-1, keepdims=True) * w)
-        dof = np.where(data.dof_of_node == NO_DOF, data.num_dofs, data.dof_of_node)
-
-        const = ops.const
-        self._R0 = data.origin[:, :3, :3]
-        self._p0 = data.origin[:, :3, 3]
-        self._K, self._K2 = const(K), const(K @ K)
-        self._w_cross_v, self._axial = const(np.cross(w, v)), const(axial)
-        self._eye3 = const(np.eye(3))
-        self._node_dof = ops.index(dof)  # the extra index num_dofs reads a zero
-
-    def with_origin(self, origin) -> _JointTransforms:
-        """Return a shallow view with updated static joint origin transforms."""
-        cloned = copy.copy(self)
-        cloned._R0 = origin[:, :3, :3]
-        cloned._p0 = origin[:, :3, 3]
-        return cloned
-
-    def node_values(self, values):
-        """Gather DoF values (..., n) into node order (..., N); non-actuated nodes get zero."""
-        padding = self.ops.zeros(values.shape[:-1] + (1,))
-        return self.ops.cat([values, padding], -1)[..., self._node_dof]
-
-    def poses(self, q, nodes=slice(None)):
-        """Joint poses ``(R, p)`` of ``nodes`` (default all), (..., k, 3, 3) and (..., k, 3)."""
-        theta = self.node_values(q)[..., nodes]
-        sine = self.ops.sin(theta)[..., None, None]
-        cosine = self.ops.cos(theta)[..., None, None]
-        R = self._eye3 + sine * self._K[nodes] + (1 - cosine) * self._K2[nodes]
-        w_cross_v, R0 = self._w_cross_v[nodes], self._R0[nodes]
-        rotated = self.ops.matmul(R, w_cross_v[..., None])[..., 0]
-        p = w_cross_v - rotated + theta[..., None] * self._axial[nodes]
-        p = self.ops.matmul(R0, p[..., None])[..., 0] + self._p0[nodes]
-        return self.ops.matmul(R0, R), p

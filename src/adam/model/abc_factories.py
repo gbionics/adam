@@ -117,36 +117,40 @@ class Joint:
     parent: str
     child: str
     type: str
-    axis: npt.ArrayLike
+    axis: np.ndarray | None  # (3,) static unit axis on the host, None for fixed joints
     origin: Pose
     limit: Limits
     idx: int | None = None
 
     def __post_init__(self) -> None:
-        if self.type in ACTUATED_JOINT_TYPES and self.axis is not None:
-            self.axis = self._unit_axis()
+        if self.axis is None:
+            return
+        axis = np.asarray(to_numpy(self.axis), dtype=np.float64).reshape(3)
+        self.axis = self._unit_axis(axis) if self.type in ACTUATED_JOINT_TYPES else axis
 
-    def _unit_axis(self) -> npt.ArrayLike:
-        norm = float(np.linalg.norm(to_numpy(self.axis)))
+    def _unit_axis(self, axis: np.ndarray) -> np.ndarray:
+        norm = float(np.linalg.norm(axis))
         if abs(norm - 1.0) > AXIS_TOLERANCE:
             raise ValueError(
                 f"Joint '{self.name}' axis must be a unit vector (norm is {norm:.6g})."
             )
         # Model files round axes (e.g. 0.965926 for cos 15 deg), but the joint rotation
         # is orthogonal only for a unit axis, and the algorithms invert it by transposing.
-        return self.axis / norm
+        return axis / norm
+
+    def _screw(self) -> np.ndarray:
+        """Host motion subspace (6,) ``[linear; angular]`` of the joint."""
+        if self.type == "fixed":
+            return np.zeros(6)
+        if self.type in ("revolute", "continuous"):
+            return np.concatenate([np.zeros(3), self.axis])
+        if self.type == "prismatic":
+            return np.concatenate([self.axis, np.zeros(3)])
+        raise ValueError(f"Unsupported joint type: {self.type!r}")
 
     def motion_subspace(self) -> npt.ArrayLike:
         """Return the 6x1 motion subspace of the joint."""
-        if self.type == "fixed":
-            return self.math.zeros(6, 1)
-        if self.type in ("revolute", "continuous"):
-            z = self.math.zeros(1)
-            return self.math.vertcat(z, z, z, self.axis[0], self.axis[1], self.axis[2])
-        if self.type == "prismatic":
-            z = self.math.zeros(1)
-            return self.math.vertcat(self.axis[0], self.axis[1], self.axis[2], z, z, z)
-        raise ValueError(f"Unsupported joint type: {self.type!r}")
+        return self.math.asarray(self._screw()[:, None])
 
     def origin_transform(self) -> npt.ArrayLike:
         """Return the parent-to-child homogeneous transform at ``q = 0``."""
@@ -154,17 +158,7 @@ class Joint:
 
     def homogeneous(self, q: npt.ArrayLike) -> npt.ArrayLike:
         """Return the parent-to-child homogeneous transform at joint value ``q``."""
-        if self.type == "fixed":
-            return self.math.H_from_Pos_RPY(self.origin.xyz, self.origin.rpy)
-        if self.type in ("revolute", "continuous"):
-            return self.math.H_revolute_joint(
-                self.origin.xyz, self.origin.rpy, self.axis, q
-            )
-        if self.type == "prismatic":
-            return self.math.H_prismatic_joint(
-                self.origin.xyz, self.origin.rpy, self.axis, q
-            )
-        raise ValueError(f"Unsupported joint type: {self.type!r}")
+        return self.math.joint_transform(self.origin_transform(), self._screw(), q)
 
 
 @dataclasses.dataclass(frozen=True, slots=True)

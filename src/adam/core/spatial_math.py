@@ -218,6 +218,39 @@ class SpatialAlgebra:
         )
 
 
+class ScrewMotion:
+    """Joint motions ``exp(q S^)`` along motion subspaces ``S = (v, w)`` (..., 6) with unit axes.
+
+    With ``K = skew(w)`` the rotation is ``R = I + sin(q) K + (1 - cos(q)) K^2`` and the
+    translation is ``p = (I - R) (w x v) + q c``, where ``c`` is the translation along the
+    screw axis (``v`` for prismatic joints, whose ``w`` is zero). A zero ``S`` (fixed joint)
+    gives the identity.
+    """
+
+    def __init__(self, S: np.ndarray, ops: _Ops):
+        S = np.asarray(S, dtype=np.float64)
+        v, w = S[..., :3], S[..., 3:]
+        K = SpatialAlgebra.skew_matrix(w)
+        prismatic = ~w.any(-1, keepdims=True)
+        axial = np.where(prismatic, v, (w * v).sum(-1, keepdims=True) * w)
+        self.ops = ops
+        self._K, self._K2 = ops.const(K), ops.const(K @ K)
+        self._w_cross_v, self._axial = ops.const(np.cross(w, v)), ops.const(axial)
+        self._eye3 = ops.const(np.eye(3))
+
+    def transform(self, q, R0, p0, select=slice(None)):
+        """Pose ``(R0, p0) exp(q S^)`` as ``(R, p)`` of the screws picked by ``select``."""
+        ops = self.ops
+        sine = ops.sin(q)[..., None, None]
+        cosine = ops.cos(q)[..., None, None]
+        R = self._eye3 + sine * self._K[select] + (1 - cosine) * self._K2[select]
+        w_cross_v = self._w_cross_v[select]
+        rotated = ops.matmul(R, w_cross_v[..., None])[..., 0]
+        p = w_cross_v - rotated + q[..., None] * self._axial[select]
+        p = ops.matmul(R0, p[..., None])[..., 0] + p0
+        return ops.matmul(R0, R), p
+
+
 class SpatialMath:
     """Backend-agnostic geometric and spatial-algebra operations returning native arrays."""
 
@@ -384,6 +417,14 @@ class SpatialMath:
                 self._as_scalar(q),
             )
         )
+
+    def joint_transform(self, H0, S: np.ndarray, q):
+        """Joint transform ``H0 exp(q S^)`` for the motion subspace ``S`` (6,) at value ``q``."""
+        H0 = self._as_ops(H0)
+        R, p = ScrewMotion(S, self._ops).transform(
+            self._as_scalar(q), H0[..., :3, :3], H0[..., :3, 3]
+        )
+        return self._as_output(self._algebra.homogeneous(R, p))
 
     def homogeneous(self, R, p):
         return self._as_output(
