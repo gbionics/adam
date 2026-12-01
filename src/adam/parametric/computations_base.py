@@ -278,26 +278,16 @@ class KinDynParametricBase:
         densities,
     ):
         """Returns the Coriolis term of the floating-base dynamics equation."""
-        algos = self._algorithms(length_multiplier, densities)
-        return algos.rnea(
-            base_transform,
-            joint_positions,
-            base_velocity,
-            joint_velocities,
-            self.math.ops.zeros((6,)),
+        return self._algorithms(length_multiplier, densities).coriolis_term(
+            base_transform, joint_positions, base_velocity, joint_velocities
         )
 
     def gravity_term(
         self, base_transform, joint_positions, length_multiplier, densities
     ):
         """Returns the gravity term of the floating-base dynamics equation."""
-        algos = self._algorithms(length_multiplier, densities)
-        return algos.rnea(
-            base_transform,
-            joint_positions,
-            self.math.ops.zeros((6,)),
-            self.math.ops.zeros((self.NDoF,)),
-            self.g,
+        return self._algorithms(length_multiplier, densities).gravity_term(
+            base_transform, joint_positions, self.g
         )
 
     def get_total_mass(self, length_multiplier, densities):

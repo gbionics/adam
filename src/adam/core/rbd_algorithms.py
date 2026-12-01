@@ -362,6 +362,44 @@ class RBDAlgorithms:
         tau_joints = (self._S * F).sum(-1)[..., self._node_of_dof]
         return self.ops.output(self.ops.cat([tau_base, tau_joints], -1))
 
+    def coriolis_term(
+        self,
+        base_transform,
+        joint_positions,
+        base_velocity,
+        joint_velocities,
+        representation: Representations | None = None,
+    ):
+        """Velocity-dependent part of the bias force: RNEA without gravity."""
+        no_gravity = self.ops.zeros((6,))
+        return self.rnea(
+            base_transform,
+            joint_positions,
+            base_velocity,
+            joint_velocities,
+            no_gravity,
+            representation,
+        )
+
+    def gravity_term(
+        self,
+        base_transform,
+        joint_positions,
+        g,
+        representation: Representations | None = None,
+    ):
+        """Gravity part of the bias force: RNEA at zero base and joint velocities."""
+        base_at_rest = self.ops.zeros((6,))
+        joints_at_rest = self.ops.zeros((self.NDoF,))
+        return self.rnea(
+            base_transform,
+            joint_positions,
+            base_at_rest,
+            joints_at_rest,
+            g,
+            representation,
+        )
+
     def aba(
         self,
         base_transform,

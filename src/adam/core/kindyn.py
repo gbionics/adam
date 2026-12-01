@@ -39,7 +39,6 @@ class KinDynBase(KinDynFactoryMixin):
         gravity,
         ops,
     ) -> None:
-        self._ops = ops
         self._factory = build_model_factory(description=description)
         model = Model.build(
             factory=self._factory,
@@ -272,12 +271,11 @@ class KinDynBase(KinDynFactoryMixin):
         Returns:
             C: the Coriolis term
         """
-        return self.rbdalgos.rnea(
+        return self.rbdalgos.coriolis_term(
             base_transform,
             joint_positions,
             base_velocity,
             joint_velocities,
-            self._ops.zeros((6,)),
             representation,
         )
 
@@ -293,13 +291,8 @@ class KinDynBase(KinDynFactoryMixin):
         Returns:
             G: the gravity term
         """
-        return self.rbdalgos.rnea(
-            base_transform,
-            joint_positions,
-            self._ops.zeros((6,)),
-            self._ops.zeros((self.NDoF,)),
-            self.g,
-            representation,
+        return self.rbdalgos.gravity_term(
+            base_transform, joint_positions, self.g, representation
         )
 
     def get_total_mass(self):
