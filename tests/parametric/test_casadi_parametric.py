@@ -179,3 +179,112 @@ def test_gravity_term(setup_test):
         )
     )
     assert idyn_gravity - adam_gravity == pytest.approx(0.0, abs=1e-5)
+
+
+def test_parametric_casadi_parity(setup_test):
+    from adam.core.constants import Representations
+
+    adam_kin_dyn, robot_cfg, state, original_density, original_length = setup_test
+    assert adam_kin_dyn.model is adam_kin_dyn.rbdalgos.model
+
+    scaled_length = np.asarray(original_length) * 1.15
+    scaled_density = np.asarray(original_density) * 0.9
+
+    # CoM_jacobian_fun matches linear CMM / total_mass in MIXED representation
+    Jcom = np.asarray(
+        adam_kin_dyn.CoM_jacobian_fun(
+            representation=Representations.MIXED_REPRESENTATION
+        )(state.H, state.joints_pos, scaled_length, scaled_density)
+    )
+    cmm = np.asarray(
+        adam_kin_dyn.centroidal_momentum_matrix_fun(
+            representation=Representations.MIXED_REPRESENTATION
+        )(state.H, state.joints_pos, scaled_length, scaled_density)
+    )
+    total_mass = float(
+        adam_kin_dyn.get_total_mass()(scaled_length, scaled_density)
+    )
+    np.testing.assert_allclose(Jcom, cmm[:3, :] / total_mass, atol=1e-11)
+
+    # aba_fun satisfies M @ qdd + h == [0; tau] and differentiates w.r.t. link parameters
+    tau = np.linspace(-1.0, 1.0, adam_kin_dyn.NDoF)
+    rep = Representations.BODY_FIXED_REPRESENTATION
+    M_fun = adam_kin_dyn.mass_matrix_fun(representation=rep)
+    h_fun = adam_kin_dyn.bias_force_fun(representation=rep)
+    aba_fun = adam_kin_dyn.aba_fun(representation=rep)
+
+    M = np.asarray(M_fun(state.H, state.joints_pos, scaled_length, scaled_density))
+    h = np.asarray(
+        h_fun(
+            state.H,
+            state.joints_pos,
+            state.base_vel,
+            state.joints_vel,
+            scaled_length,
+            scaled_density,
+        )
+    ).reshape(-1)
+    qdd = np.asarray(
+        aba_fun(
+            state.H,
+            state.joints_pos,
+            state.base_vel,
+            state.joints_vel,
+            tau,
+            scaled_length,
+            scaled_density,
+        )
+    ).reshape(-1)
+    rhs = np.concatenate((np.zeros(6), tau))
+    np.testing.assert_allclose(M @ qdd + h, rhs, atol=1e-9)
+
+    # Verify symbolic derivative of aba_fun w.r.t. length_multiplier against central FD
+    length_in = aba_fun.name_in()[-2]
+    jac_fun = aba_fun.factory(
+        "aba_jac_l",
+        aba_fun.name_in(),
+        [f"jac:o0:{length_in}"],
+    )
+    J_sym = np.asarray(
+        jac_fun(
+            state.H,
+            state.joints_pos,
+            state.base_vel,
+            state.joints_vel,
+            tau,
+            scaled_length,
+            scaled_density,
+        )
+    ).reshape(-1)
+    eps = 1e-6
+    qdd_plus = np.asarray(
+        aba_fun(
+            state.H,
+            state.joints_pos,
+            state.base_vel,
+            state.joints_vel,
+            tau,
+            scaled_length + eps,
+            scaled_density,
+        )
+    ).reshape(-1)
+    qdd_minus = np.asarray(
+        aba_fun(
+            state.H,
+            state.joints_pos,
+            state.base_vel,
+            state.joints_vel,
+            tau,
+            scaled_length - eps,
+            scaled_density,
+        )
+    ).reshape(-1)
+    np.testing.assert_allclose(
+        J_sym, (qdd_plus - qdd_minus) / (2 * eps), rtol=1e-5, atol=1e-5
+    )
+
+    # Representation override did not mutate the default representation
+    assert (
+        adam_kin_dyn.rbdalgos.frame_velocity_representation
+        == robot_cfg.velocity_representation
+    )

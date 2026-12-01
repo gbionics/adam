@@ -12,7 +12,6 @@ from adam.core.kindyn import DEFAULT_GRAVITY
 from adam.core.rbd_algorithms import RBDAlgorithms
 from adam.core.spatial_math import SpatialMath
 from adam.model import Model
-from adam.model.model import _joint_origin
 from adam.parametric.model import (
     ParametricJoint,
     ParametricLink,
@@ -21,7 +20,12 @@ from adam.parametric.model import (
 
 
 class KinDynParametricBase:
-    """Backend-agnostic parametric kinematics and dynamics w.r.t. link lengths and densities."""
+    """Backend-agnostic parametric kinematics and dynamics w.r.t. link lengths and densities.
+
+    Methods that depend on the frame velocity representation take an optional
+    ``representation`` argument that defaults to the one set with
+    :meth:`set_frame_velocity_representation`.
+    """
 
     def __init__(
         self,
@@ -44,7 +48,7 @@ class KinDynParametricBase:
                 stacklevel=3,
             )
 
-        urdf_desc, resource_roots = URDFParametricModelFactory._parse_urdf(urdfstring)
+        urdf_desc, resource_roots = URDFParametricModelFactory.parse_urdf(urdfstring)
         self._urdf_links = {link.name: link for link in urdf_desc.links}
         self._urdf_joints = {joint.name: joint for joint in urdf_desc.joints}
 
@@ -65,58 +69,71 @@ class KinDynParametricBase:
         self._original_densities = [
             model.links[name].original_density for name in links_name_list
         ]
+        self._cache_parametric_layout(model, set(links_name_list))
 
-        # Cache static node arrays once so per-call queries only re-evaluate the parametric subset.
-        ops = math.ops
-        data = self.rbdalgos._data
-        n_nodes = len(data.names)
-        self._eye4 = ops.const(np.eye(4))
-        self._base_origins = [data.origin[i] for i in range(n_nodes)]
-        self._base_inertias = [data.inertia[i] for i in range(n_nodes)]
-        self._base_masses = [data.mass[i] for i in range(n_nodes)]
-        self._base_coms = [data.com[i] for i in range(n_nodes)]
+    def _cache_parametric_layout(self, model: Model, param_links: set[str]) -> None:
+        """Locate once the nodes, joints and frames that depend on the parametric links.
 
-        param_links = set(links_name_list)
+        Per-call queries then rebuild only these entries and reuse the nominal ones.
+        """
+        ops = self.math.ops
+        data = self.rbdalgos.model_data
         graph = model.tree.graph
-        self._param_link_nodes = [
-            (i, name) for i, name in enumerate(data.names) if name in param_links
-        ]
-        self._param_joint_nodes = [
-            (i, graph[name].parent_arc.name, graph[name].parent_arc.parent)
-            for i, name in enumerate(data.names)
-            if graph[name].parent_arc is not None
-            and graph[name].parent_arc.parent in param_links
-        ]
+        self._eye4 = ops.const(np.eye(4))
+        self._nominal_origins = list(data.origin)
+        self._nominal_inertias = list(data.inertia)
+        self._nominal_masses = list(data.mass)
+        self._nominal_coms = list(data.com)
 
-        # Fixed-joint chains for attached frames whose offset depends on a parametric link.
-        index = {name: i for i, name in enumerate(data.names)}
-        fixed_joint_of = {
-            j.child: j
-            for j in model.joints.values()
-            if j.child in model.frames and j.type == "fixed"
+        self._param_link_of_node = {
+            node: name for node, name in enumerate(data.names) if name in param_links
         }
-        self._param_frame_chains: dict[str, list[tuple[bool, str, Any]]] = {}
-        for frame in {*model.links, *model.frames}:
-            fixed_chain = []
-            current = frame
-            while current not in index and current in fixed_joint_of:
-                joint = fixed_joint_of[current]
-                fixed_chain.append(joint)
-                current = joint.parent
-            if current in index and any(j.parent in param_links for j in fixed_chain):
-                chain_entries = []
-                for j in fixed_chain:
-                    if j.parent in param_links:
-                        chain_entries.append((True, j.name, j.parent))
-                    else:
-                        chain_entries.append(
-                            (False, j.name, ops.asarray(_joint_origin(j)))
-                        )
-                self._param_frame_chains[frame] = chain_entries
+        self._param_joint_of_node = {
+            node: arc.name
+            for node, name in enumerate(data.names)
+            if (arc := graph[name].parent_arc) is not None and arc.parent in param_links
+        }
+
+        # Attached frames whose fixed-joint chain (frame to tree node) crosses a parametric link.
+        param_frames = {
+            frame: attachment.fixed_joints
+            for frame, attachment in data.frames.items()
+            if any(joint.parent in param_links for joint in attachment.fixed_joints)
+        }
+        self._param_frame_chains = {
+            frame: tuple(joint.name for joint in joints)
+            for frame, joints in param_frames.items()
+        }
+        chain_joints = [joint for joints in param_frames.values() for joint in joints]
+        self._static_chain_origins = {
+            joint.name: ops.asarray(joint.origin_transform())
+            for joint in chain_joints
+            if joint.parent not in param_links
+        }
+
+        tree_joints = [graph[name].parent_arc for name in data.names]
+        self._param_joint_parent = {
+            joint.name: joint.parent
+            for joint in tree_joints + chain_joints
+            if joint is not None and joint.parent in param_links
+        }
 
     def _algorithms(self, length_multiplier, densities) -> RBDAlgorithms:
-        ops = self.math.ops
-        param_links = {
+        links = self._parametric_links(length_multiplier, densities)
+        joint_origins = self._parametric_joint_origins(links)
+        inertia, mass, com = self._stacked_inertials(links)
+        return self.rbdalgos.with_parameters(
+            origin=self._stacked_joint_origins(joint_origins),
+            inertia=inertia,
+            mass=mass,
+            com=com,
+            frame_offsets=self._frame_offsets(joint_origins),
+        )
+
+    def _parametric_links(
+        self, length_multiplier, densities
+    ) -> dict[str, ParametricLink]:
+        return {
             name: ParametricLink(
                 self._urdf_links[name],
                 self.math,
@@ -126,64 +143,60 @@ class KinDynParametricBase:
             )
             for i, name in enumerate(self.links_name_list)
         }
-        param_joints: dict[str, Any] = {}
 
-        def joint_origin(joint_name: str, parent_name: str):
-            origin = param_joints.get(joint_name)
-            if origin is None:
-                joint = ParametricJoint(
-                    self._urdf_joints[joint_name], self.math, param_links[parent_name]
-                )
-                origin = ops.asarray(_joint_origin(joint))
-                param_joints[joint_name] = origin
-            return origin
+    def _parametric_joint_origins(
+        self, links: dict[str, ParametricLink]
+    ) -> dict[str, Any]:
+        """Origin transforms of the joints whose parent link is parametric."""
+        return {
+            name: self.math.ops.asarray(
+                ParametricJoint(
+                    self._urdf_joints[name], self.math, links[parent]
+                ).origin_transform()
+            )
+            for name, parent in self._param_joint_parent.items()
+        }
 
-        if self._param_joint_nodes:
-            origins = list(self._base_origins)
-            for node_idx, joint_name, parent_name in self._param_joint_nodes:
-                origins[node_idx] = joint_origin(joint_name, parent_name)
-            origin = ops.stack(origins)
-        else:
-            origin = self.rbdalgos._data.origin
+    def _stacked_joint_origins(self, joint_origins: dict[str, Any]):
+        if not self._param_joint_of_node:
+            return self.rbdalgos.model_data.origin
+        origins = list(self._nominal_origins)
+        for node, joint_name in self._param_joint_of_node.items():
+            origins[node] = joint_origins[joint_name]
+        return self.math.ops.stack(origins)
 
-        if self._param_link_nodes:
-            inertias = list(self._base_inertias)
-            masses = list(self._base_masses)
-            coms = list(self._base_coms)
-            for node_idx, name in self._param_link_nodes:
-                link = param_links[name]
-                inertias[node_idx] = ops.asarray(link.spatial_inertia())
-                masses[node_idx] = ops.asarray(link.inertial.mass).reshape(())
-                coms[node_idx] = ops.asarray(link.inertial.origin.xyz)
-            inertia = ops.stack(inertias)
-            mass = ops.stack(masses)
-            com = ops.stack(coms)
-        else:
-            inertia = self.rbdalgos._data.inertia
-            mass = self.rbdalgos._data.mass
-            com = self.rbdalgos._data.com
+    def _stacked_inertials(self, links: dict[str, ParametricLink]):
+        """Per-node ``(spatial inertia, mass, CoM)`` arrays with the parametric links updated."""
+        if not self._param_link_of_node:
+            data = self.rbdalgos.model_data
+            return data.inertia, data.mass, data.com
+        ops = self.math.ops
+        inertias = list(self._nominal_inertias)
+        masses = list(self._nominal_masses)
+        coms = list(self._nominal_coms)
+        for node, name in self._param_link_of_node.items():
+            link = links[name]
+            inertias[node] = ops.asarray(link.spatial_inertia())
+            masses[node] = ops.asarray(link.inertial.mass).reshape(())
+            coms[node] = ops.asarray(link.inertial.origin.xyz)
+        return ops.stack(inertias), ops.stack(masses), ops.stack(coms)
 
-        frame_offsets = None
-        if self._param_frame_chains:
-            frame_offsets = {}
-            for frame_name, chain in self._param_frame_chains.items():
-                offset = self._eye4
-                for is_param, joint_name, parent_or_origin in chain:
-                    joint_h = (
-                        joint_origin(joint_name, parent_or_origin)
-                        if is_param
-                        else parent_or_origin
-                    )
-                    offset = ops.matmul(joint_h, offset)
-                frame_offsets[frame_name] = offset
+    def _frame_offsets(self, joint_origins: dict[str, Any]) -> dict[str, Any] | None:
+        """Node-to-frame offsets of the attached frames that depend on parametric links."""
+        if not self._param_frame_chains:
+            return None
+        origins = {**self._static_chain_origins, **joint_origins}
+        offsets = {}
+        for frame, chain in self._param_frame_chains.items():
+            offset = self._eye4
+            for joint_name in chain:
+                offset = self.math.ops.matmul(origins[joint_name], offset)
+            offsets[frame] = offset
+        return offsets
 
-        return self.rbdalgos.with_parameters(
-            origin=origin,
-            inertia=inertia,
-            mass=mass,
-            com=com,
-            frame_offsets=frame_offsets,
-        )
+    @property
+    def model(self):
+        return self.rbdalgos.model
 
     def set_frame_velocity_representation(
         self, representation: Representations
@@ -192,20 +205,30 @@ class KinDynParametricBase:
         self.rbdalgos.set_frame_velocity_representation(representation)
 
     def mass_matrix(
-        self, base_transform, joint_positions, length_multiplier, densities
+        self,
+        base_transform,
+        joint_positions,
+        length_multiplier,
+        densities,
+        representation: Representations | None = None,
     ):
         """Returns the Mass Matrix computed with the CRBA."""
         return self._algorithms(length_multiplier, densities).mass_matrix(
-            base_transform, joint_positions
+            base_transform, joint_positions, representation
         )
 
     def centroidal_momentum_matrix(
-        self, base_transform, joint_positions, length_multiplier, densities
+        self,
+        base_transform,
+        joint_positions,
+        length_multiplier,
+        densities,
+        representation: Representations | None = None,
     ):
         """Returns the Centroidal Momentum Matrix computed with the CRBA."""
         return self._algorithms(
             length_multiplier, densities
-        ).centroidal_momentum_matrix(base_transform, joint_positions)
+        ).centroidal_momentum_matrix(base_transform, joint_positions, representation)
 
     def forward_kinematics(
         self, frame: str, base_transform, joint_positions, length_multiplier, densities
@@ -215,20 +238,39 @@ class KinDynParametricBase:
             frame, base_transform, joint_positions
         )
 
+    def link_poses(
+        self, base_transform, joint_positions, length_multiplier, densities
+    ) -> dict:
+        """Return root-to-link transforms for the whole model."""
+        return self._algorithms(length_multiplier, densities).link_poses(
+            base_transform, joint_positions
+        )
+
     def jacobian(
-        self, frame: str, base_transform, joint_positions, length_multiplier, densities
+        self,
+        frame: str,
+        base_transform,
+        joint_positions,
+        length_multiplier,
+        densities,
+        representation: Representations | None = None,
     ):
         """Returns the Jacobian relative to the specified frame."""
         return self._algorithms(length_multiplier, densities).jacobian(
-            frame, base_transform, joint_positions
+            frame, base_transform, joint_positions, representation
         )
 
     def relative_jacobian(
-        self, frame: str, joint_positions, length_multiplier, densities
+        self,
+        frame: str,
+        joint_positions,
+        length_multiplier,
+        densities,
+        representation: Representations | None = None,
     ):
         """Returns the Jacobian between the root link and a specified frame."""
         return self._algorithms(length_multiplier, densities).relative_jacobian(
-            frame, joint_positions
+            frame, joint_positions, representation
         )
 
     def jacobian_dot(
@@ -240,10 +282,16 @@ class KinDynParametricBase:
         joint_velocities,
         length_multiplier,
         densities,
+        representation: Representations | None = None,
     ):
         """Returns the Jacobian derivative relative to the specified frame."""
         return self._algorithms(length_multiplier, densities).jacobian_dot(
-            frame, base_transform, joint_positions, base_velocity, joint_velocities
+            frame,
+            base_transform,
+            joint_positions,
+            base_velocity,
+            joint_velocities,
+            representation,
         )
 
     def CoM_position(
@@ -254,6 +302,19 @@ class KinDynParametricBase:
             base_transform, joint_positions
         )
 
+    def CoM_jacobian(
+        self,
+        base_transform,
+        joint_positions,
+        length_multiplier,
+        densities,
+        representation: Representations | None = None,
+    ):
+        """Returns the CoM Jacobian."""
+        return self._algorithms(length_multiplier, densities).CoM_jacobian(
+            base_transform, joint_positions, representation
+        )
+
     def bias_force(
         self,
         base_transform,
@@ -262,10 +323,16 @@ class KinDynParametricBase:
         joint_velocities,
         length_multiplier,
         densities,
+        representation: Representations | None = None,
     ):
         """Returns the bias force of the floating-base dynamics equation."""
         return self._algorithms(length_multiplier, densities).rnea(
-            base_transform, joint_positions, base_velocity, joint_velocities, self.g
+            base_transform,
+            joint_positions,
+            base_velocity,
+            joint_velocities,
+            self.g,
+            representation,
         )
 
     def coriolis_term(
@@ -276,18 +343,54 @@ class KinDynParametricBase:
         joint_velocities,
         length_multiplier,
         densities,
+        representation: Representations | None = None,
     ):
         """Returns the Coriolis term of the floating-base dynamics equation."""
         return self._algorithms(length_multiplier, densities).coriolis_term(
-            base_transform, joint_positions, base_velocity, joint_velocities
+            base_transform,
+            joint_positions,
+            base_velocity,
+            joint_velocities,
+            representation,
         )
 
     def gravity_term(
-        self, base_transform, joint_positions, length_multiplier, densities
+        self,
+        base_transform,
+        joint_positions,
+        length_multiplier,
+        densities,
+        representation: Representations | None = None,
     ):
         """Returns the gravity term of the floating-base dynamics equation."""
         return self._algorithms(length_multiplier, densities).gravity_term(
-            base_transform, joint_positions, self.g
+            base_transform, joint_positions, self.g, representation
+        )
+
+    def aba(
+        self,
+        base_transform,
+        joint_positions,
+        base_velocity,
+        joint_velocities,
+        joint_torques,
+        length_multiplier,
+        densities,
+        external_wrenches: dict | None = None,
+        representation: Representations | None = None,
+        check_singular: bool | None = None,
+    ):
+        """Featherstone Articulated-Body Algorithm (floating base, O(n))."""
+        return self._algorithms(length_multiplier, densities).aba(
+            base_transform,
+            joint_positions,
+            base_velocity,
+            joint_velocities,
+            joint_torques,
+            self.g,
+            external_wrenches=external_wrenches,
+            representation=representation,
+            check_singular=check_singular,
         )
 
     def get_total_mass(self, length_multiplier, densities):

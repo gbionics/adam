@@ -141,6 +141,11 @@ class RBDAlgorithms:
             joint_dofs=tuple(int(dof) for dof in dofs),
         )
 
+    @property
+    def model_data(self) -> ModelData:
+        """Nominal level-ordered model arrays (not affected by :meth:`with_parameters`)."""
+        return self._data
+
     def _rep(self, representation: Representations | None) -> Representations:
         return (
             self.frame_velocity_representation

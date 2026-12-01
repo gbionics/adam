@@ -16,7 +16,7 @@ class URDFParametricModelFactory(ModelFactory):
     """
 
     @staticmethod
-    def _parse_urdf(path: str):
+    def parse_urdf(path: str):
         """Parse a URDF file path or XML string once, stripping ignored sensor tags."""
         resource_roots = URDFModelFactory._infer_resource_roots(path)
         xml_string = urdf_remove_sensors_tags(get_xml_string(path))
@@ -39,7 +39,7 @@ class URDFParametricModelFactory(ModelFactory):
         self.links_name_list = links_name_list
         self._build_visuals = build_visuals
         if urdf_desc is None:
-            urdf_desc, parsed_roots = self._parse_urdf(path)
+            urdf_desc, parsed_roots = self.parse_urdf(path)
             if resource_roots is None:
                 resource_roots = parsed_roots
         self.urdf_desc = urdf_desc

@@ -21,6 +21,8 @@ class FrameAttachment:
 
     node: int  # tree node the frame is rigidly attached to
     offset: Any  # (4, 4) node-to-frame transform
+    # frame-to-node fixed joints composing ``offset``
+    fixed_joints: tuple[Joint, ...] = ()
 
 
 @dataclasses.dataclass(frozen=True)
@@ -364,14 +366,16 @@ def _attach_frames(
     }
     attachments = {}
     for frame in {*model.links, *model.frames}:
-        fixed_chain: list[Joint] = []
+        fixed_joints: list[Joint] = []
         current = frame
         while current not in index and current in fixed_joint_of:
             joint = fixed_joint_of[current]
-            fixed_chain.append(joint)
+            fixed_joints.append(joint)
             current = joint.parent
         if current in index:
             attachments[frame] = FrameAttachment(
-                index[current], _compose_frame_offset(fixed_chain, ops)
+                node=index[current],
+                offset=_compose_frame_offset(fixed_joints, ops),
+                fixed_joints=tuple(fixed_joints),
             )
     return attachments

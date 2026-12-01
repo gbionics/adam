@@ -545,3 +545,58 @@ def test_casadi_zero_dof(sym_cls):
     assert isinstance(J, sym_cls) and J.shape == (6, 6)
     assert isinstance(h, sym_cls) and h.shape == (6, 1)
     assert isinstance(qdd, sym_cls) and qdd.shape == (6, 1)
+
+
+def test_build_casadi_function_rejects_unknown_input():
+    from adam.casadi.computations import build_casadi_function
+
+    with pytest.raises(ValueError, match="Unknown symbolic input 'v_B'"):
+        build_casadi_function("bad", lambda x: x, ("v_B",), n_dof=6, f_opts={})
+
+
+def test_fun_representation_override():
+    from adam.core.constants import Representations
+
+    kd = KinDynComputations("tests/resources/stickbot.urdf", joints_name_list=None)
+    kd.set_frame_velocity_representation(Representations.MIXED_REPRESENTATION)
+
+    rng = np.random.default_rng(0)
+    angle = 0.4
+    H = np.eye(4)
+    H[:3, :3] = [
+        [np.cos(angle), -np.sin(angle), 0.0],
+        [np.sin(angle), np.cos(angle), 0.0],
+        [0.0, 0.0, 1.0],
+    ]
+    H[:3, 3] = [0.1, -0.2, 0.5]
+    s = rng.uniform(-0.3, 0.3, kd.NDoF)
+    vb = rng.uniform(-0.5, 0.5, 6)
+    sd = rng.uniform(-0.5, 0.5, kd.NDoF)
+    tau = rng.uniform(-1.0, 1.0, kd.NDoF)
+
+    body = Representations.BODY_FIXED_REPRESENTATION
+    assert np.allclose(
+        kd.mass_matrix_fun(representation=body)(H, s).full(),
+        cs.DM(kd.mass_matrix(H, s, representation=body)).full(),
+        atol=1e-10,
+    )
+    assert np.allclose(
+        kd.jacobian_fun("l_sole", representation=body)(H, s).full(),
+        cs.DM(kd.jacobian("l_sole", H, s, representation=body)).full(),
+        atol=1e-10,
+    )
+    assert np.allclose(
+        kd.aba_fun(representation=body)(H, s, vb, sd, tau).full(),
+        cs.DM(kd.aba(H, s, vb, sd, tau, representation=body)).full(),
+        atol=1e-10,
+    )
+    # Default representation on the instance is unchanged.
+    assert np.allclose(
+        kd.jacobian_fun("l_sole")(H, s).full(),
+        cs.DM(
+            kd.jacobian(
+                "l_sole", H, s, representation=Representations.MIXED_REPRESENTATION
+            )
+        ).full(),
+        atol=1e-10,
+    )

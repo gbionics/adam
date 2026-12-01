@@ -1,5 +1,10 @@
 # Copyright (C) Istituto Italiano di Tecnologia (IIT). All rights reserved.
 
+from __future__ import annotations
+
+from collections.abc import Sequence
+from typing import Any
+
 import torch
 
 from adam.core.kindyn import DEFAULT_GRAVITY
@@ -13,24 +18,23 @@ class KinDynComputationsParametric(KinDynParametricBase):
     def __init__(
         self,
         urdfstring: str,
-        joints_name_list: list,
-        links_name_list: list,
-        device: torch.device | None = None,
+        joints_name_list: list[str],
+        links_name_list: list[str],
+        device: torch.device | str | None = None,
         dtype: torch.dtype = torch.float64,
-        root_link: str = None,
-        gravity=DEFAULT_GRAVITY,
+        root_link: str | None = None,
+        gravity: Sequence[float] | Any = DEFAULT_GRAVITY,
     ) -> None:
         """
         Args:
             urdfstring (str): either path or string of the urdf
-            joints_name_list (list): list of the actuated joints
-            links_name_list (list): list of parametric links
+            joints_name_list (list[str]): list of the actuated joints
+            links_name_list (list[str]): list of parametric links
             device (torch.device, optional): device of the returned tensors. Defaults to CUDA if available, else CPU.
             dtype (torch.dtype, optional): floating point type of the returned tensors. Defaults to torch.float64.
             root_link (str, optional): Deprecated. The root link is automatically chosen as the link with no parent in the URDF. Defaults to None.
+            gravity (optional): gravity as a spatial acceleration.
         """
-        if device is None:
-            device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
         super().__init__(
             urdfstring=urdfstring,
             joints_name_list=joints_name_list,

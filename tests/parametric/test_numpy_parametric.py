@@ -207,3 +207,88 @@ def test_parametric_caches_urdf_and_preserves_state(setup_test, monkeypatch):
     assert not np.allclose(fk_scaled, fk_nominal)
     np.testing.assert_allclose(M_nominal_again, M_nominal, atol=1e-12)
     np.testing.assert_allclose(fk_nominal_again, fk_nominal, atol=1e-12)
+
+
+def test_parametric_api_parity(setup_test):
+    from adam.core.constants import Representations
+
+    adam_kin_dyn, robot_cfg, state, original_density, original_length = setup_test
+    assert adam_kin_dyn.model is adam_kin_dyn.rbdalgos.model
+
+    scaled_length = np.asarray(original_length) * 1.15
+    scaled_density = np.asarray(original_density) * 0.9
+
+    # link_poses matches forward_kinematics on actuated & non-actuated links
+    poses = adam_kin_dyn.link_poses(
+        state.H, state.joints_pos, scaled_length, scaled_density
+    )
+    fk_head = adam_kin_dyn.forward_kinematics(
+        "head", state.H, state.joints_pos, scaled_length, scaled_density
+    )
+    np.testing.assert_allclose(poses["head"], fk_head, atol=1e-12)
+
+    # CoM_jacobian matches linear part of CMM / total_mass in MIXED representation
+    Jcom = adam_kin_dyn.CoM_jacobian(
+        state.H,
+        state.joints_pos,
+        scaled_length,
+        scaled_density,
+        representation=Representations.MIXED_REPRESENTATION,
+    )
+    cmm = adam_kin_dyn.centroidal_momentum_matrix(
+        state.H,
+        state.joints_pos,
+        scaled_length,
+        scaled_density,
+        representation=Representations.MIXED_REPRESENTATION,
+    )
+    total_mass = adam_kin_dyn.get_total_mass(scaled_length, scaled_density)
+    np.testing.assert_allclose(Jcom, cmm[:3, :] / total_mass, atol=1e-12)
+
+    # ABA satisfies M @ qdd + h == [0; tau] under scaled parameters & explicit representation
+    tau = np.linspace(-1.0, 1.0, adam_kin_dyn.NDoF)
+    rep = Representations.BODY_FIXED_REPRESENTATION
+    M = adam_kin_dyn.mass_matrix(
+        state.H, state.joints_pos, scaled_length, scaled_density, representation=rep
+    )
+    h = adam_kin_dyn.bias_force(
+        state.H,
+        state.joints_pos,
+        state.base_vel,
+        state.joints_vel,
+        scaled_length,
+        scaled_density,
+        representation=rep,
+    )
+    qdd = adam_kin_dyn.aba(
+        state.H,
+        state.joints_pos,
+        state.base_vel,
+        state.joints_vel,
+        tau,
+        scaled_length,
+        scaled_density,
+        representation=rep,
+    )
+    rhs = np.concatenate((np.zeros(6), tau))
+    np.testing.assert_allclose(M @ qdd + h, rhs, atol=1e-9)
+
+    # Explicit representation override must not mutate the default representation
+    assert (
+        adam_kin_dyn.rbdalgos.frame_velocity_representation
+        == robot_cfg.velocity_representation
+    )
+
+    # Optional dtype forwarding on parametric NumPy
+    f32 = KinDynComputationsParametric(
+        robot_cfg.model_path,
+        robot_cfg.joints_name_list,
+        adam_kin_dyn.links_name_list,
+        dtype=np.float32,
+    )
+    assert (
+        f32.mass_matrix(
+            state.H, state.joints_pos, scaled_length, scaled_density
+        ).dtype
+        == np.float32
+    )
