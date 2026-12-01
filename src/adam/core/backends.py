@@ -9,8 +9,17 @@ synchronizes with the host, which keeps the algorithms usable with CUDA graphs,
 from __future__ import annotations
 
 from contextlib import nullcontext
+import sys
 
 import numpy as np
+
+
+def _contains_any(x, predicate) -> bool:
+    if predicate(x):
+        return True
+    if isinstance(x, (list, tuple)):
+        return any(_contains_any(e, predicate) for e in x)
+    return False
 
 
 class _Ops:
@@ -72,75 +81,58 @@ class NumpyOps(_Ops):
 
 
 class CasadiOps(NumpyOps):
-    """CasADi SX expressions laid out as NumPy object arrays.
+    """CasADi ``SX``/``MX`` ops backed by :class:`~adam.casadi.casadi_tensor.CasadiTensor`.
 
-    CasADi matrices are 2-D, so the engine works on arrays of scalar SX expressions and
-    NumPy provides the N-D layout. Numeric inputs stay float arrays and build no graph.
+    Numeric inputs stay plain NumPy float arrays and build no graph. Symbolic inputs enter
+    as :class:`CasadiTensor` (a flat C-order ``SX``/``MX`` vector with shape metadata) and
+    dispatch through NumPy's ``__array_ufunc__`` / ``__array_function__`` protocols, so all
+    :class:`NumpyOps` operations work directly on both ``cs.SX`` and ``cs.MX``.
     CasADi vectors are columns: they enter as 1-D arrays and leave as ``(n, 1)``.
     """
 
     eager = False
 
-    def __init__(self):
+    def __init__(self, output_type=None):
         import casadi as cs
+        from adam.casadi.casadi_tensor import CasadiTensor
 
         super().__init__(np.float64)
         self._cs = cs
-        self._sin = np.frompyfunc(cs.sin, 1, 1)
-        self._cos = np.frompyfunc(cs.cos, 1, 1)
-        self._mtimes = self._batched(cs.mtimes, "(m,k),(k,n)->(m,n)")
-        self._solve = self._batched(cs.solve, "(n,n),(n,k)->(n,k)")
+        self._tensor = CasadiTensor
+        self._casadi_types = (CasadiTensor, cs.SX, cs.MX, cs.DM)
+        self._output_type = cs.SX if output_type is None else output_type
+
+    def _asarray_elem(self, e):
+        if isinstance(e, (self._cs.SX, self._cs.MX)) and e.shape == (1, 1):
+            return self._tensor(e, ())
+        if isinstance(e, self._cs.DM) and e.shape == (1, 1):
+            return np.asarray(float(e), dtype=self.dtype)
+        return self.asarray(e)
 
     def asarray(self, x):
-        if isinstance(x, self._cs.MX):
-            raise ValueError(
-                "CasADi MX is not supported here: call the matching *_fun() function with MX."
-            )
-        if isinstance(x, (self._cs.SX, self._cs.DM)):
-            x = self._entries(x)
-            x = x[:, 0] if x.shape[1] == 1 else x
-        x = np.asarray(x)
-        return x if x.dtype == object else np.asarray(x, dtype=self.dtype)
+        if isinstance(x, self._tensor):
+            return x
+        if isinstance(x, (self._cs.SX, self._cs.MX)):
+            shape = (x.shape[0],) if x.shape[1] == 1 else x.shape
+            return self._tensor(x, shape)
+        if isinstance(x, self._cs.DM):
+            arr = x.full()
+            return arr[:, 0] if arr.shape[1] == 1 else arr
+        if (
+            isinstance(x, (list, tuple))
+            and x
+            and _contains_any(x, lambda v: isinstance(v, self._casadi_types))
+        ):
+            return self.stack([self._asarray_elem(e) for e in x])
+        return np.asarray(x, dtype=self.dtype)
 
     def output(self, x):
+        if isinstance(x, self._tensor):
+            return x.to_casadi()
+        if np.ndim(x) == 0:
+            return self._output_type(float(x))
         x = x[:, None] if x.ndim == 1 else x
-        return self._cs.SX(self._cs.blockcat(x.tolist()))
-
-    def matmul(self, a, b):
-        # One CasADi product per matrix: far fewer Python calls than per-entry products.
-        if a.dtype != object and b.dtype != object:
-            return a @ b
-        if a.ndim == 1:
-            return self.matmul(a[None], b)[..., 0, :]
-        if b.ndim == 1:
-            return self.matmul(a, b[:, None])[..., 0]
-        return self._mtimes(a, b)
-
-    def solve(self, A, b):
-        if A.dtype != object and b.dtype != object:
-            return super().solve(A, b)
-        return self._solve(A, b)
-
-    def sin(self, x):
-        return self._sin(x) if x.dtype == object else np.sin(x)
-
-    def cos(self, x):
-        return self._cos(x) if x.dtype == object else np.cos(x)
-
-    def _batched(self, f, signature: str):
-        """``f`` (a CasADi function of two matrices) over stacks of matrices."""
-
-        def apply(a, b):
-            return self._entries(f(self.output(a), self.output(b)))
-
-        return np.vectorize(apply, otypes=[object], signature=signature)
-
-    def _entries(self, x):
-        """2-D array with the entries of an SX (object) or DM (float) matrix."""
-        if isinstance(x, self._cs.DM):
-            return x.full()
-        entries = np.fromiter(x.elements(), dtype=object, count=x.numel())
-        return entries.reshape(x.shape, order="F")
+        return self._output_type(x)
 
 
 class TorchOps(_Ops):
@@ -293,6 +285,9 @@ def ops_from_math(math) -> _Ops:
 def to_numpy(x) -> np.ndarray:
     """Host float64 copy of a numeric array (used for static model data only)."""
     x = getattr(x, "array", x)
+    casadi_tensor = sys.modules.get("adam.casadi.casadi_tensor")
+    if casadi_tensor is not None and isinstance(x, casadi_tensor.CasadiTensor):
+        x = x.to_casadi()
     if hasattr(x, "detach"):
         x = x.detach().cpu().numpy()
     elif type(x).__module__.startswith("casadi"):

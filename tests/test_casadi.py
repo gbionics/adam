@@ -3,7 +3,7 @@ import numpy as np
 import pytest
 from conftest import RobotCfg, State
 
-from adam.casadi import KinDynComputations
+from adam.casadi import CasadiTensor, KinDynComputations
 
 
 @pytest.fixture(scope="module")
@@ -253,3 +253,295 @@ def test_aba(setup_test):
     )
     residual_fun = (M @ adam_qdd_fun + h - full_tau).full().flatten()
     assert residual_fun == pytest.approx(0.0, abs=1e-4)
+
+
+def _eval_tensor(tensor: CasadiTensor, sym, val: np.ndarray) -> np.ndarray:
+    f = cs.Function("f", [sym], [tensor.data])
+    return np.asarray(f(val.ravel(order="C")), dtype=np.float64).reshape(tensor.shape)
+
+
+@pytest.mark.parametrize("sym_cls", [cs.SX, cs.MX])
+def test_casadi_tensor_ops_match_numpy(sym_cls):
+    rng = np.random.default_rng(7)
+    A_np = rng.normal(size=(2, 3, 4))
+    B_np = rng.normal(size=(2, 4, 2))
+    M_np = rng.normal(size=(4, 5))
+    v_np = rng.normal(size=(2, 4, 1))
+    bias_np = rng.normal(size=(1, 3, 1))
+
+    x_sym = sym_cls.sym("x", A_np.size + B_np.size + v_np.size)
+    offset = 0
+    A = CasadiTensor(x_sym[offset : offset + A_np.size], A_np.shape)
+    offset += A_np.size
+    B = CasadiTensor(x_sym[offset : offset + B_np.size], B_np.shape)
+    offset += B_np.size
+    v = CasadiTensor(x_sym[offset : offset + v_np.size], v_np.shape)
+    x_val = np.concatenate([A_np.ravel(), B_np.ravel(), v_np.ravel()])
+
+    # 2-D C-order round-trip to/from CasADi
+    mat_sym = sym_cls.sym("m", 3, 4)
+    mat_val = rng.normal(size=(3, 4))
+    mat_roundtrip = CasadiTensor(mat_sym).to_casadi()
+    assert np.allclose(
+        cs.Function("rt", [mat_sym], [mat_roundtrip])(mat_val).full(), mat_val
+    )
+
+    # Elementwise ufuncs & broadcasting (scalar, leading, trailing, general)
+    expr = np.sin(A) + np.cos(+A) * bias_np - (-A) / 2.5
+    ref = np.sin(A_np) + np.cos(+A_np) * bias_np - (-A_np) / 2.5
+    assert np.allclose(_eval_tensor(expr, x_sym, x_val), ref)
+
+    assert np.allclose(
+        _eval_tensor(np.broadcast_to(A[:, :1, :1], (2, 3, 4)), x_sym, x_val),
+        np.broadcast_to(A_np[:, :1, :1], (2, 3, 4)),
+    )
+    assert np.allclose(
+        _eval_tensor(np.broadcast_to(A[0], (3, 3, 4)), x_sym, x_val),
+        np.broadcast_to(A_np[0], (3, 3, 4)),
+    )
+    assert np.allclose(
+        _eval_tensor(np.broadcast_to(A[:1], (3, 3, 4)), x_sym, x_val),
+        np.broadcast_to(A_np[:1], (3, 3, 4)),
+    )
+    with pytest.raises(ValueError):
+        np.broadcast_to(A, (2, 3))
+
+    # Indexing: contiguous slice, inverted empty slice, ellipsis + fancy array, newaxis, bool
+    idx = np.array([3, 1, 0])
+    assert np.allclose(_eval_tensor(A[1:], x_sym, x_val), A_np[1:])
+    assert _eval_tensor(A[2:1], x_sym, x_val).shape == (0, 3, 4)
+    assert np.allclose(_eval_tensor(A[..., idx], x_sym, x_val), A_np[..., idx])
+    assert np.allclose(_eval_tensor(A[:, None, -1], x_sym, x_val), A_np[:, None, -1])
+    assert np.allclose(_eval_tensor(A[True], x_sym, x_val), A_np[True])
+    assert A[False].shape == (0, 2, 3, 4)
+    empty_2d = CasadiTensor(sym_cls.zeros(0, 1), (3, 0))
+    assert empty_2d[1].shape == (0,)
+    assert empty_2d[:2].shape == (2, 0)
+    assert empty_2d.to_casadi().shape == (3, 0)
+    with pytest.raises(ValueError):
+        A.reshape(-1, -1)
+    with pytest.raises(ValueError):
+        A.reshape(-2, -12)
+
+    # Matmul: batched n>1, batched n=1, right-unbatched, 1-D dot, k=0 inner dim
+    assert np.allclose(_eval_tensor(A @ B, x_sym, x_val), A_np @ B_np)
+    assert np.allclose(_eval_tensor(A @ v, x_sym, x_val), A_np @ v_np)
+    assert np.allclose(_eval_tensor(A @ M_np, x_sym, x_val), A_np @ M_np)
+    assert np.allclose(
+        _eval_tensor(A[0, 0] @ B[0, :, 0], x_sym, x_val), A_np[0, 0] @ B_np[0, :, 0]
+    )
+    empty_a = CasadiTensor(sym_cls.zeros(0, 1), (2, 3, 0))
+    empty_b = CasadiTensor(sym_cls.zeros(0, 1), (2, 0, 4))
+    assert (empty_a @ empty_b).shape == (2, 3, 4)
+
+    # Concatenate (first/middle/last), stack, transpose/swapaxes, sum (all axes)
+    for ax in (0, 1, 2):
+        assert np.allclose(
+            _eval_tensor(np.concatenate([A, A_np], axis=ax), x_sym, x_val),
+            np.concatenate([A_np, A_np], axis=ax),
+        )
+    assert np.allclose(
+        _eval_tensor(np.stack([A, A_np], axis=1), x_sym, x_val),
+        np.stack([A_np, A_np], axis=1),
+    )
+    assert np.allclose(
+        _eval_tensor(np.swapaxes(A, 0, 2), x_sym, x_val), np.swapaxes(A_np, 0, 2)
+    )
+    assert np.allclose(_eval_tensor(A.T, x_sym, x_val), A_np.T)
+    for ax in (None, 0, 1, 2):
+        assert np.allclose(
+            _eval_tensor(np.sum(A, axis=ax, keepdims=True), x_sym, x_val),
+            np.sum(A_np, axis=ax, keepdims=True),
+        )
+
+    # Batched & 1-D RHS solve
+    spd_np = np.einsum("bij,bkj->bik", A_np, A_np) + 3.0 * np.eye(3)
+    rhs_batched = rng.normal(size=(2, 3, 2))
+    rhs_1d = rng.normal(size=(3,))
+    spd_t = A @ np.swapaxes(A, -1, -2) + 3.0 * np.eye(3)
+    assert np.allclose(
+        _eval_tensor(np.linalg.solve(spd_t, rhs_batched), x_sym, x_val),
+        np.linalg.solve(spd_np, rhs_batched),
+    )
+    assert np.allclose(
+        _eval_tensor(np.linalg.solve(spd_t, rhs_1d), x_sym, x_val),
+        np.linalg.solve(spd_np, rhs_1d),
+    )
+
+
+def test_casadi_mx_kinematics_dynamics_and_gradients():
+    kd = KinDynComputations("tests/resources/stickbot.urdf")
+    n = kd.NDoF
+    rng = np.random.default_rng(42)
+
+    # Random SE(3) pose and state
+    axis = rng.normal(size=3)
+    axis /= np.linalg.norm(axis)
+    theta = 0.4
+    K = np.array(
+        [[0, -axis[2], axis[1]], [axis[2], 0, -axis[0]], [-axis[1], axis[0], 0]]
+    )
+    H_val = np.eye(4)
+    H_val[:3, :3] = np.eye(3) + np.sin(theta) * K + (1 - np.cos(theta)) * (K @ K)
+    H_val[:3, 3] = rng.normal(size=3)
+    s_val = rng.normal(size=n) * 0.3
+    vb_val = rng.normal(size=6) * 0.2
+    sd_val = rng.normal(size=n) * 0.2
+    tau_val = rng.normal(size=n) * 2.0
+    w_val = rng.normal(size=6)
+
+    H_mx, s_mx = cs.MX.sym("H", 4, 4), cs.MX.sym("s", n)
+    vb_mx, sd_mx, tau_mx = cs.MX.sym("vb", 6), cs.MX.sym("sd", n), cs.MX.sym("tau", n)
+    w_mx = cs.MX.sym("w", 6)
+
+    cases = [
+        (
+            "fk",
+            kd.forward_kinematics("l_sole", H_mx, s_mx),
+            [H_mx, s_mx],
+            [H_val, s_val],
+            kd.forward_kinematics("l_sole", H_val, s_val),
+        ),
+        (
+            "jac",
+            kd.jacobian("l_sole", H_mx, s_mx),
+            [H_mx, s_mx],
+            [H_val, s_val],
+            kd.jacobian("l_sole", H_val, s_val),
+        ),
+        (
+            "jdot",
+            kd.jacobian_dot("l_sole", H_mx, s_mx, vb_mx, sd_mx),
+            [H_mx, s_mx, vb_mx, sd_mx],
+            [H_val, s_val, vb_val, sd_val],
+            kd.jacobian_dot("l_sole", H_val, s_val, vb_val, sd_val),
+        ),
+        (
+            "rel_jac",
+            kd.relative_jacobian("l_sole", s_mx),
+            [s_mx],
+            [s_val],
+            kd.relative_jacobian("l_sole", s_val),
+        ),
+        (
+            "com",
+            kd.CoM_position(H_mx, s_mx),
+            [H_mx, s_mx],
+            [H_val, s_val],
+            kd.CoM_position(H_val, s_val),
+        ),
+        (
+            "jcom",
+            kd.CoM_jacobian(H_mx, s_mx),
+            [H_mx, s_mx],
+            [H_val, s_val],
+            kd.CoM_jacobian(H_val, s_val),
+        ),
+        (
+            "M",
+            kd.mass_matrix(H_mx, s_mx),
+            [H_mx, s_mx],
+            [H_val, s_val],
+            kd.mass_matrix(H_val, s_val),
+        ),
+        (
+            "cmm",
+            kd.centroidal_momentum_matrix(H_mx, s_mx),
+            [H_mx, s_mx],
+            [H_val, s_val],
+            kd.centroidal_momentum_matrix(H_val, s_val),
+        ),
+        (
+            "bias",
+            kd.bias_force(H_mx, s_mx, vb_mx, sd_mx),
+            [H_mx, s_mx, vb_mx, sd_mx],
+            [H_val, s_val, vb_val, sd_val],
+            kd.bias_force(H_val, s_val, vb_val, sd_val),
+        ),
+        (
+            "coriolis",
+            kd.coriolis_term(H_mx, s_mx, vb_mx, sd_mx),
+            [H_mx, s_mx, vb_mx, sd_mx],
+            [H_val, s_val, vb_val, sd_val],
+            kd.coriolis_term(H_val, s_val, vb_val, sd_val),
+        ),
+        (
+            "gravity",
+            kd.gravity_term(H_mx, s_mx),
+            [H_mx, s_mx],
+            [H_val, s_val],
+            kd.gravity_term(H_val, s_val),
+        ),
+        (
+            "aba",
+            kd.aba(
+                H_mx, s_mx, vb_mx, sd_mx, tau_mx, external_wrenches={"l_sole": w_mx}
+            ),
+            [H_mx, s_mx, vb_mx, sd_mx, tau_mx, w_mx],
+            [H_val, s_val, vb_val, sd_val, tau_val, w_val],
+            kd.aba(
+                H_val,
+                s_val,
+                vb_val,
+                sd_val,
+                tau_val,
+                external_wrenches={"l_sole": w_val},
+            ),
+        ),
+    ]
+
+    for name, expr, syms, vals, ref in cases:
+        assert isinstance(expr, cs.MX), f"{name} did not return cs.MX"
+        f = cs.Function(f"mx_{name}", syms, [expr])
+        assert np.allclose(f(*vals).full(), cs.DM(ref).full(), atol=1e-10), name
+
+    poses_mx = kd.link_poses(H_mx, s_mx)
+    link_name = next(iter(poses_mx))
+    assert isinstance(poses_mx[link_name], cs.MX)
+    f_pose = cs.Function("mx_pose", [H_mx, s_mx], [poses_mx[link_name]])
+    assert np.allclose(
+        f_pose(H_val, s_val).full(),
+        cs.DM(kd.forward_kinematics(link_name, H_val, s_val)).full(),
+        atol=1e-10,
+    )
+
+    # Differentiate MX graphs via cs.jacobian and compare with SX Jacobians
+    H_sx, s_sx = cs.SX.sym("H", 4, 4), cs.SX.sym("s", n)
+    vb_sx, sd_sx, tau_sx = cs.SX.sym("vb", 6), cs.SX.sym("sd", n), cs.SX.sym("tau", n)
+    qdd_mx = kd.aba(H_mx, s_mx, vb_mx, sd_mx, tau_mx)
+    qdd_sx = kd.aba(H_sx, s_sx, vb_sx, sd_sx, tau_sx)
+    J_mx = cs.Function(
+        "J_aba_mx",
+        [H_mx, s_mx, vb_mx, sd_mx, tau_mx],
+        [cs.jacobian(qdd_mx, cs.vertcat(s_mx, sd_mx, tau_mx))],
+    )
+    J_sx = cs.Function(
+        "J_aba_sx",
+        [H_sx, s_sx, vb_sx, sd_sx, tau_sx],
+        [cs.jacobian(qdd_sx, cs.vertcat(s_sx, sd_sx, tau_sx))],
+    )
+    assert np.allclose(
+        J_mx(H_val, s_val, vb_val, sd_val, tau_val).full(),
+        J_sx(H_val, s_val, vb_val, sd_val, tau_val).full(),
+        atol=1e-10,
+    )
+
+
+@pytest.mark.parametrize("sym_cls", [cs.SX, cs.MX])
+def test_casadi_zero_dof(sym_cls):
+    kd = KinDynComputations("tests/resources/stickbot.urdf", joints_name_list=[])
+    assert kd.NDoF == 0
+    H = sym_cls.sym("H", 4, 4)
+    s = sym_cls.sym("s", 0)
+    vb = sym_cls.sym("vb", 6)
+    sd = sym_cls.sym("sd", 0)
+    tau = sym_cls.sym("tau", 0)
+
+    M = kd.mass_matrix(H, s)
+    J = kd.jacobian("l_sole", H, s)
+    h = kd.bias_force(H, s, vb, sd)
+    qdd = kd.aba(H, s, vb, sd, tau)
+    assert isinstance(M, sym_cls) and M.shape == (6, 6)
+    assert isinstance(J, sym_cls) and J.shape == (6, 6)
+    assert isinstance(h, sym_cls) and h.shape == (6, 1)
+    assert isinstance(qdd, sym_cls) and qdd.shape == (6, 1)

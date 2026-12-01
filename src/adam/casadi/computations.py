@@ -3,7 +3,6 @@
 from functools import partial
 
 import casadi as cs
-import numpy as np
 
 from adam.core.backends import CasadiOps
 from adam.core.kindyn import DEFAULT_GRAVITY, KinDynBase
@@ -12,9 +11,10 @@ from adam.core.kindyn import DEFAULT_GRAVITY, KinDynBase
 class KinDynComputations(KinDynBase):
     """Robot kinematics and dynamics using CasADi for Floating Base systems.
 
-    The methods take SX or numeric inputs and return ``cs.SX``. The ``*_fun()`` methods
-    wrap them in a ``cs.Function``, which also accepts MX. Functions built before
-    :meth:`set_root_link` keep the previous floating base.
+    The methods take ``cs.SX``, ``cs.MX``, or numeric inputs and return ``cs.MX`` for
+    ``MX`` inputs and ``cs.SX`` otherwise. The ``*_fun()`` methods wrap them in a
+    ``cs.Function`` over ``SX`` symbols (which also evaluates on ``MX``). Functions built
+    before :meth:`set_root_link` keep the previous floating base.
     """
 
     def __init__(
@@ -22,8 +22,8 @@ class KinDynComputations(KinDynBase):
         urdfstring: str,
         joints_name_list: list = None,
         root_link: str = None,
-        gravity: np.array = np.array(DEFAULT_GRAVITY),
-        f_opts: dict = dict(jit=False, jit_options=dict(flags="-Ofast"), cse=True),
+        gravity=DEFAULT_GRAVITY,
+        f_opts: dict | None = None,
     ) -> None:
         """
         Args:
@@ -32,7 +32,7 @@ class KinDynComputations(KinDynBase):
             joints_name_list (list): list of the actuated joints
             root_link (str, optional): the link to use as the floating base.
                 When ``None`` the link with no parent in the URDF is used.
-            gravity (np.array, optional): gravity as a spatial acceleration.
+            gravity (optional): gravity as a spatial acceleration.
             f_opts (dict, optional): options of the functions returned by ``*_fun()``.
         """
         super().__init__(
@@ -42,7 +42,11 @@ class KinDynComputations(KinDynBase):
             gravity,
             CasadiOps(),
         )
-        self.f_opts = f_opts
+        self.f_opts = (
+            dict(jit=False, jit_options=dict(flags="-Ofast"), cse=True)
+            if f_opts is None
+            else f_opts
+        )
 
     def _function(self, name: str, method, *inputs: str) -> cs.Function:
         """``cs.Function`` of ``method`` over SX symbols named after the state ``inputs``."""
