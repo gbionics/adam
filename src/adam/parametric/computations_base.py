@@ -60,7 +60,7 @@ class KinDynParametricBase:
             build_visuals=False,
         )
         model = Model.build(factory=nominal_factory, joints_name_list=joints_name_list)
-        self.rbdalgos = RBDAlgorithms(model=model, math=math)
+        self.rbdalgos = RBDAlgorithms(model=model, ops=math.ops)
         self.NDoF = model.NDoF
         self._original_densities = [
             model.links[name].original_density for name in links_name_list

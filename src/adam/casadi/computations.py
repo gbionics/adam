@@ -4,7 +4,7 @@ from functools import partial
 
 import casadi as cs
 
-from adam.core.backends import CasadiOps
+from adam.casadi.casadi_like import CasadiOps
 from adam.core.kindyn import DEFAULT_GRAVITY, KinDynBase
 
 

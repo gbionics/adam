@@ -47,7 +47,7 @@ class KinDynComputationsParametric:
             build_visuals=False,
         )
         model = Model.build(factory=factory, joints_name_list=joints_name_list)
-        self.rbdalgos = RBDAlgorithms(model=model, math=math)
+        self.rbdalgos = RBDAlgorithms(model=model, ops=math.ops)
         self.NDoF = self.rbdalgos.NDoF
         self.g = np.asarray(gravity, dtype=np.float64)
         self.f_opts = (

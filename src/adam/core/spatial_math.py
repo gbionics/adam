@@ -229,10 +229,6 @@ class SpatialMath:
     def ops(self) -> _Ops:
         return self._ops
 
-    @property
-    def algebra(self) -> SpatialAlgebra:
-        return self._algebra
-
     def _as_ops(self, x):
         return self._ops.asarray(x)
 
@@ -241,6 +237,10 @@ class SpatialMath:
         return a[..., 0] if a.ndim >= 2 and a.shape[-1] == 1 else a
 
     def _as_scalar(self, x):
+        """Backend array for a joint value or angle; backends may override it.
+
+        CasADi has no 0-D matrices, so its override collapses ``1x1`` inputs to a scalar.
+        """
         return self._as_ops(x)
 
     def _as_output(self, x):
@@ -264,8 +264,10 @@ class SpatialMath:
         return self._as_output(self._ops.asarray(x))
 
     def vertcat(self, *x):
-        """Vertical concatenation of elements ``x``."""
-        return self._as_output(self._ops.xp.vstack([self._as_ops(xi) for xi in x]))
+        """Vertical concatenation of elements ``x`` (scalars and 1-D vectors become rows)."""
+        rows = [self._as_ops(xi) for xi in x]
+        rows = [r if r.ndim >= 2 else r.reshape(1, -1) for r in rows]
+        return self._as_output(self._ops.cat(rows, axis=0))
 
     def concatenate(self, x: npt.ArrayLike, axis: int = 0) -> npt.ArrayLike:
         """Concatenation of elements ``x`` along ``axis``."""

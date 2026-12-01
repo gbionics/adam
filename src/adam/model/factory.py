@@ -70,8 +70,24 @@ def _parse_usd_description(description: Any) -> tuple[Any, str | None] | None:
     return None
 
 
-def build_model_factory(description: Any, math) -> ModelFactory:
+_HOST_MATH = None
+
+
+def _default_host_math():
+    """Return a shared, stateless NumPy SpatialMath for parsing static model descriptions."""
+    global _HOST_MATH
+    if _HOST_MATH is None:
+        from adam.core.backends import NumpyOps
+        from adam.core.spatial_math import SpatialMath
+
+        _HOST_MATH = SpatialMath(NumpyOps())
+    return _HOST_MATH
+
+
+def build_model_factory(description: Any, math=None) -> ModelFactory:
     """Return a ModelFactory from a URDF, MuJoCo model, or OpenUSD model."""
+    if math is None:
+        math = _default_host_math()
 
     if _is_mujoco_model(description):
 

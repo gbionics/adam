@@ -50,20 +50,14 @@ class _Pivot:
 class RBDAlgorithms:
     """Rigid-body kinematics and dynamics algorithms for a floating-base kinematic tree."""
 
-    def __init__(self, model: Model, math) -> None:
+    def __init__(self, model: Model, ops: _Ops) -> None:
         """
         Args:
             model (Model): kinematic and inertial model of the robot.
-            math: backend array ops (``_Ops``) or ``SpatialMath`` instance.
+            ops (_Ops): backend array ops the algorithms run on.
         """
-        if isinstance(math, _Ops):
-            self.ops = math
-            self.math = None
-            self.spatial = SpatialAlgebra(math)
-        else:
-            self.ops = math.ops
-            self.math = math
-            self.spatial = math.algebra
+        self.ops = ops
+        self.spatial = SpatialAlgebra(ops)
         self._eye6 = self.ops.const(np.eye(6))
         self.frame_velocity_representation = Representations.MIXED_REPRESENTATION
         self.set_root_link(model)
