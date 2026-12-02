@@ -27,8 +27,6 @@ class ReversedJoint(Joint):
         self.name = original.name
         self.parent = original.child  # swapped
         self.child = original.parent  # swapped
-        self.type = original.type
-        self.axis = original.axis
         self.origin = original.origin
         self.limit = original.limit
         self.idx = original.idx
@@ -38,6 +36,22 @@ class ReversedJoint(Joint):
             self._pose(original.origin_transform()).adjoint().apply(Twist(S, self.math))
         )
         self._motion_subspace = -moved.vector[:, None]
+
+    @property
+    def type(self) -> str:
+        return self.original.type
+
+    @property
+    def nq(self) -> int:
+        return self.original.nq
+
+    @property
+    def nv(self) -> int:
+        return self.original.nv
+
+    @property
+    def axis(self):
+        return getattr(self.original, "axis", None)
 
     def _pose(self, H) -> SE3:
         return SE3.from_matrix(self.math.asarray(H), self.math)

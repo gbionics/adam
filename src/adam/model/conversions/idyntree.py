@@ -2,7 +2,7 @@ import idyntree.bindings
 import urdf_parser_py.urdf
 
 from adam.core.backends import to_numpy
-from adam.model.description import Joint, Link
+from adam.model.description import FixedJoint, Joint, Link, PrismaticJoint, RevoluteJoint
 from adam.model.model import Model
 from adam.model.visuals import (
     BoxVisualGeometry,
@@ -147,37 +147,41 @@ def to_idyntree_joint(
     rest_transform.setRotation(rest_rotation)
     rest_transform.setPosition(rest_position)
 
-    if joint.type == "fixed":
-        return idyntree.bindings.FixedJoint(parent_index, child_index, rest_transform)
-
-    direction = idyntree.bindings.Direction(*_to_sequence(joint.axis))
-    origin = idyntree.bindings.Position.Zero()
-    axis = idyntree.bindings.Axis()
-    axis.setDirection(direction)
-    axis.setOrigin(origin)
-
-    if joint.type in ["revolute", "continuous"]:
-        output = idyntree.bindings.RevoluteJoint()
-        output.setAttachedLinks(parent_index, child_index)
-        output.setRestTransform(rest_transform)
-        output.setAxis(axis, child_index, parent_index)
-        if joint.limit is not None and joint.type == "revolute":
-            output.setPosLimits(
-                0, _to_scalar(joint.limit.lower), _to_scalar(joint.limit.upper)
+    match joint:
+        case FixedJoint():
+            return idyntree.bindings.FixedJoint(
+                parent_index, child_index, rest_transform
             )
-        return output
-    if joint.type in ["prismatic"]:
-        output = idyntree.bindings.PrismaticJoint()
-        output.setAttachedLinks(parent_index, child_index)
-        output.setRestTransform(rest_transform)
-        output.setAxis(axis, child_index, parent_index)
-        if joint.limit is not None:
-            output.setPosLimits(
-                0, _to_scalar(joint.limit.lower), _to_scalar(joint.limit.upper)
-            )
-        return output
-
-    raise NotImplementedError(f"The joint type {joint.type} is not supported")
+        case RevoluteJoint(axis=joint_axis, continuous=continuous):
+            direction = idyntree.bindings.Direction(*_to_sequence(joint_axis))
+            axis = idyntree.bindings.Axis()
+            axis.setDirection(direction)
+            axis.setOrigin(idyntree.bindings.Position.Zero())
+            output = idyntree.bindings.RevoluteJoint()
+            output.setAttachedLinks(parent_index, child_index)
+            output.setRestTransform(rest_transform)
+            output.setAxis(axis, child_index, parent_index)
+            if joint.limit is not None and not continuous:
+                output.setPosLimits(
+                    0, _to_scalar(joint.limit.lower), _to_scalar(joint.limit.upper)
+                )
+            return output
+        case PrismaticJoint(axis=joint_axis):
+            direction = idyntree.bindings.Direction(*_to_sequence(joint_axis))
+            axis = idyntree.bindings.Axis()
+            axis.setDirection(direction)
+            axis.setOrigin(idyntree.bindings.Position.Zero())
+            output = idyntree.bindings.PrismaticJoint()
+            output.setAttachedLinks(parent_index, child_index)
+            output.setRestTransform(rest_transform)
+            output.setAxis(axis, child_index, parent_index)
+            if joint.limit is not None:
+                output.setPosLimits(
+                    0, _to_scalar(joint.limit.lower), _to_scalar(joint.limit.upper)
+                )
+            return output
+        case _:
+            raise NotImplementedError(f"The joint type {joint.type} is not supported")
 
 
 def to_idyntree_model(model: Model) -> idyntree.bindings.Model:

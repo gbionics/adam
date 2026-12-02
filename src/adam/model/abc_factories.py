@@ -2,7 +2,7 @@ import abc
 import dataclasses
 
 from adam.core.spatial_math import SpatialMath
-from adam.model.description import Joint, Link
+from adam.model.description import FixedJoint, Joint, Link
 
 
 def partition_links_and_frames(
@@ -10,7 +10,7 @@ def partition_links_and_frames(
 ) -> tuple[list[Link], list[Link]]:
     """Split bodies into real links and massless fixed-joint leaf frames."""
     parents = {j.parent for j in joints}
-    non_fixed_children = {j.child for j in joints if j.type != "fixed"}
+    non_fixed_children = {j.child for j in joints if not isinstance(j, FixedJoint)}
     real_links: list[Link] = []
     frames: list[Link] = []
     for link in links:

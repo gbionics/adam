@@ -4,6 +4,7 @@ import xml.etree.ElementTree as ET
 import urdf_parser_py.urdf
 
 from adam.core.spatial_math import SpatialMath
+from adam.model import Joint
 from adam.model.abc_factories import ModelFactory
 from adam.model.std_factories.std_joint import StdJoint
 from adam.model.std_factories.std_link import StdLink
@@ -65,7 +66,7 @@ class URDFModelFactory(ModelFactory):
             or link.name in self._non_fixed_children
         )
 
-    def get_joints(self) -> list[StdJoint]:
+    def get_joints(self) -> list[Joint]:
         return [self.build_joint(j) for j in self.urdf_desc.joints]
 
     def get_links(self) -> list[StdLink]:
@@ -80,7 +81,7 @@ class URDFModelFactory(ModelFactory):
             if not self._is_real_link(l)
         ]
 
-    def build_joint(self, joint: urdf_parser_py.urdf.Joint) -> StdJoint:
+    def build_joint(self, joint: urdf_parser_py.urdf.Joint) -> Joint:
         return StdJoint(joint, self.math)
 
     def build_link(self, link: urdf_parser_py.urdf.Link) -> StdLink:

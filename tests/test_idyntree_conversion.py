@@ -229,18 +229,33 @@ def test_aba(setup_test):
 
 
 def test_to_idyntree_joint_rejects_unsupported_type():
+    import dataclasses
+
     from adam.model.description import Joint, Limits, Pose
     from adam.model.conversions.idyntree import to_idyntree_joint
     from adam.numpy.numpy_like import SpatialMath
 
+    @dataclasses.dataclass
+    class _DummySphericalJoint(Joint):
+        nq = 4
+        nv = 3
+
+        @property
+        def type(self) -> str:
+            return "spherical"
+
+        def motion_subspace(self):
+            return self.math.asarray(np.vstack([np.zeros((3, 3)), np.eye(3)]))
+
+        def homogeneous(self, q):
+            return self.origin_transform()
+
     math = SpatialMath()
-    joint = Joint(
+    joint = _DummySphericalJoint(
         math=math,
         name="ball",
         parent="base",
         child="child",
-        type="spherical",
-        axis=math.asarray([0.0, 0.0, 1.0]),
         origin=Pose.build([0.0, 0.0, 0.0], [0.0, 0.0, 0.0], math),
         limit=Limits.resolve(None, "spherical"),
     )

@@ -118,11 +118,9 @@ class Model:
                 frames_list = [f for f in frames_list if f.name != root_link]
                 links_list = links_list + [promoted]
 
-        # if the joints_name_list is None, set it to the list of all the joints that are not fixed
+        # if the joints_name_list is None, set it to the list of all actuated joints
         if joints_name_list is None:
-            joints_name_list = [
-                joint.name for joint in joints_list if joint.type != "fixed"
-            ]
+            joints_name_list = [joint.name for joint in joints_list if joint.nv > 0]
 
         joints_by_name = {joint.name: joint for joint in joints_list}
         for joint in joints_list:

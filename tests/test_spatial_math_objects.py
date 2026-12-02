@@ -425,3 +425,136 @@ def test_ops_abc_enforces_contract_and_to_numpy_converts_native_arrays(backend):
         to_numpy([arr, math.asarray(np.array([4.0, 5.0, 6.0]))]),
         [[1.0, 2.0, 3.0], [4.0, 5.0, 6.0]],
     )
+
+
+def test_to_numpy_converts_torch_tensor_with_grad():
+    torch = pytest.importorskip("torch")
+    from adam.core.backends import to_numpy
+    import adam.pytorch.torch_like  # noqa: F401 - registers torch converter
+
+    t = torch.tensor([1.0, 2.0, 3.0], requires_grad=True)
+    out = to_numpy(t)
+    assert out.shape == (3,)
+    assert out.dtype == np.float64
+    np.testing.assert_allclose(out, [1.0, 2.0, 3.0])
+
+
+def test_to_numpy_converts_casadi_tensors_and_matrices():
+    cs = pytest.importorskip("casadi")
+    from adam.casadi.casadi_tensor import CasadiTensor
+    from adam.core.backends import to_numpy
+    import adam.casadi.casadi_like  # noqa: F401 - registers CasADi converters
+
+    scalar = CasadiTensor(cs.DM(3.5), ())
+    assert to_numpy(scalar).shape == ()
+    np.testing.assert_allclose(to_numpy(scalar), 3.5)
+
+    vec = CasadiTensor(cs.DM([1.0, 2.0, 3.0]), (3,))
+    assert to_numpy(vec).shape == (3,)
+    np.testing.assert_allclose(to_numpy(vec), [1.0, 2.0, 3.0])
+
+    cube = np.arange(24, dtype=float).reshape(2, 3, 4)
+    for raw in (cube, cs.SX(cube.ravel()), cs.MX(cube.ravel())):
+        tensor3d = CasadiTensor(raw, (2, 3, 4))
+        assert to_numpy(tensor3d).shape == (2, 3, 4)
+        np.testing.assert_allclose(to_numpy(tensor3d), cube)
+
+    mat = np.array([[1.0, 2.0], [3.0, 4.0]])
+    for cls in (cs.DM, cs.SX, cs.MX):
+        converted = to_numpy(cls(mat))
+        assert converted.shape == (2, 2)
+        np.testing.assert_allclose(converted, mat)
+
+    np.testing.assert_allclose(
+        to_numpy([vec, CasadiTensor(cs.DM([4.0, 5.0, 6.0]), (3,))]),
+        [[1.0, 2.0, 3.0], [4.0, 5.0, 6.0]],
+    )
+
+
+def test_joint_subclasses_and_invariants():
+    from adam.model.description import (
+        FixedJoint,
+        Limits,
+        Pose,
+        PrismaticJoint,
+        RevoluteJoint,
+    )
+    from adam.model.tree import ReversedJoint
+    from adam.numpy.numpy_like import SpatialMath
+
+    math = SpatialMath()
+    origin = Pose.build(XYZ, RPY, math)
+
+    fixed = FixedJoint(
+        math=math,
+        name="f1",
+        parent="a",
+        child="b",
+        origin=origin,
+        limit=Limits.resolve(None, FixedJoint),
+    )
+    assert fixed.type == "fixed" and fixed.nq == 0 and fixed.nv == 0
+    np.testing.assert_allclose(fixed.homogeneous(0.5), fixed.origin_transform())
+
+    rev = RevoluteJoint(
+        math=math,
+        name="r1",
+        parent="a",
+        child="b",
+        axis=AXIS,
+        origin=origin,
+        limit=Limits.resolve(None, RevoluteJoint),
+    )
+    cont = RevoluteJoint(
+        math=math,
+        name="c1",
+        parent="a",
+        child="b",
+        axis=AXIS,
+        continuous=True,
+        origin=origin,
+        limit=Limits.resolve(None, RevoluteJoint),
+    )
+    pris = PrismaticJoint(
+        math=math,
+        name="p1",
+        parent="a",
+        child="b",
+        axis=AXIS,
+        origin=origin,
+        limit=Limits.resolve(None, PrismaticJoint),
+    )
+    assert rev.type == "revolute" and rev.nq == 1 and rev.nv == 1
+    assert cont.type == "continuous" and cont.continuous
+    assert pris.type == "prismatic" and pris.nq == 1 and pris.nv == 1
+    np.testing.assert_allclose(rev.axis, AXIS)
+
+    with pytest.raises(ValueError, match="unit vector"):
+        RevoluteJoint(
+            math=math,
+            name="bad",
+            parent="a",
+            child="b",
+            axis=[0.0, 2.0, 0.0],
+            origin=origin,
+            limit=Limits.resolve(None, RevoluteJoint),
+        )
+    with pytest.raises(ValueError, match="unit vector"):
+        PrismaticJoint(
+            math=math,
+            name="bad",
+            parent="a",
+            child="b",
+            axis=None,
+            origin=origin,
+            limit=Limits.resolve(None, PrismaticJoint),
+        )
+
+    reversed_joint = ReversedJoint(rev)
+    assert reversed_joint.type == "revolute" and reversed_joint.nq == 1
+    np.testing.assert_allclose(reversed_joint.axis, AXIS)
+    np.testing.assert_allclose(
+        reversed_joint.homogeneous(0.4) @ rev.homogeneous(0.4),
+        np.eye(4),
+        atol=1e-12,
+    )

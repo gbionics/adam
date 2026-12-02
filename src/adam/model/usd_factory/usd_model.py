@@ -9,7 +9,17 @@ from scipy.spatial.transform import Rotation as R
 
 from adam.core.spatial_math import SpatialMath
 from adam.model.abc_factories import ModelFactory, partition_links_and_frames
-from adam.model.description import Inertia, Inertial, Joint, Limits, Link, Pose
+from adam.model.description import (
+    FixedJoint,
+    Inertia,
+    Inertial,
+    Joint,
+    Limits,
+    Link,
+    Pose,
+    PrismaticJoint,
+    RevoluteJoint,
+)
 from adam.model.visuals import Visual
 
 from .usd_visual import USDVisualBuilder
@@ -331,21 +341,9 @@ class USDModelFactory(ModelFactory):
 
         return links, path_to_link_name
 
-    def _joint_schema_and_type_from_prim(self, prim: Any) -> tuple[Any, str]:
-        if prim.IsA(self.UsdPhysics.RevoluteJoint):
-            return self.UsdPhysics.RevoluteJoint(prim), "revolute"
-        if prim.IsA(self.UsdPhysics.PrismaticJoint):
-            return self.UsdPhysics.PrismaticJoint(prim), "prismatic"
-        if prim.IsA(self.UsdPhysics.FixedJoint):
-            return self.UsdPhysics.FixedJoint(prim), "fixed"
-        raise ValueError(
-            f"Unsupported USD joint type '{prim.GetTypeName()}' at {prim.GetPath()}."
-        )
-
-    def _joint_limits(self, joint_schema: Any, joint_type: str) -> Optional[Limits]:
-        if joint_type == "fixed":
-            return None
-
+    def _joint_limits(
+        self, joint_schema: Any, *, is_revolute: bool
+    ) -> Optional[Limits]:
         lower_attr = joint_schema.GetLowerLimitAttr()
         upper_attr = joint_schema.GetUpperLimitAttr()
         has_limits = (
@@ -363,11 +361,27 @@ class USDModelFactory(ModelFactory):
         upper = float(upper_attr.Get())
 
         # USD stores revolute limits in degrees; ADAM uses radians internally.
-        if joint_type == "revolute":
+        if is_revolute:
             lower = np.radians(lower)
             upper = np.radians(upper)
 
         return Limits(lower=lower, upper=upper, effort=None, velocity=None)
+
+    def _joint_axis(self, prim: Any, joint: Any, joint_schema: Any) -> np.ndarray:
+        axis_attr = prim.GetAttribute("adam:axis")
+        if axis_attr.IsValid() and axis_attr.HasAuthoredValueOpinion():
+            # ADAM-exported USD stores the exact axis in the body frame.
+            return _vec3_to_np(axis_attr.Get())
+        # The USD axis token is defined in the joint anchor frame.
+        # Transform it to the child body frame via R_localRot1,
+        # since ADAM (like URDF) expects the axis in the child frame.
+        # localRot1 encodes the rotation FROM the joint/anchor frame
+        # TO the child body frame.
+        axis_in_anchor = self._axis_token_to_vector(joint_schema.GetAxisAttr().Get())
+        rot1 = joint.GetLocalRot1Attr().Get()
+        if rot1 is not None and not _is_identity_quat(rot1):
+            return _rotation_from_usd_quat(rot1).apply(axis_in_anchor)
+        return axis_in_anchor
 
     def _local_pose_to_origin(self, joint: Any) -> Pose:
         pos0 = joint.GetLocalPos0Attr().Get()
@@ -418,40 +432,36 @@ class USDModelFactory(ModelFactory):
         if parent_name is None:
             return None
 
-        joint_schema, joint_type = self._joint_schema_and_type_from_prim(prim)
-        if joint_type == "fixed":
-            axis = None
-        else:
-            axis_attr = prim.GetAttribute("adam:axis")
-            if axis_attr.IsValid() and axis_attr.HasAuthoredValueOpinion():
-                # ADAM-exported USD stores the exact axis in the body frame.
-                axis = _vec3_to_np(axis_attr.Get())
-            else:
-                # The USD axis token is defined in the joint anchor frame.
-                # Transform it to the child body frame via R_localRot1,
-                # since ADAM (like URDF) expects the axis in the child frame.
-                # localRot1 encodes the rotation FROM the joint/anchor frame
-                # TO the child body frame.
-                axis_in_anchor = self._axis_token_to_vector(
-                    joint_schema.GetAxisAttr().Get()
-                )
-                rot1 = joint.GetLocalRot1Attr().Get()
-                if rot1 is not None and not _is_identity_quat(rot1):
-                    axis = _rotation_from_usd_quat(rot1).apply(axis_in_anchor)
-                else:
-                    axis = axis_in_anchor
-
-        return Joint(
+        origin = self._local_pose_to_origin(joint)
+        common = dict(
             math=self.math,
             name=prim.GetName(),
             parent=parent_name,
             child=child_name,
-            type=joint_type,
-            axis=None if axis is None else self.math.asarray(axis),
-            origin=self._local_pose_to_origin(joint),
-            limit=Limits.resolve(
-                self._joint_limits(joint_schema, joint_type), joint_type
-            ),
+            origin=origin,
+        )
+        if prim.IsA(self.UsdPhysics.FixedJoint):
+            return FixedJoint(**common, limit=Limits.resolve(None, FixedJoint))
+        if prim.IsA(self.UsdPhysics.RevoluteJoint):
+            schema = self.UsdPhysics.RevoluteJoint(prim)
+            return RevoluteJoint(
+                **common,
+                axis=self._joint_axis(prim, joint, schema),
+                limit=Limits.resolve(
+                    self._joint_limits(schema, is_revolute=True), RevoluteJoint
+                ),
+            )
+        if prim.IsA(self.UsdPhysics.PrismaticJoint):
+            schema = self.UsdPhysics.PrismaticJoint(prim)
+            return PrismaticJoint(
+                **common,
+                axis=self._joint_axis(prim, joint, schema),
+                limit=Limits.resolve(
+                    self._joint_limits(schema, is_revolute=False), PrismaticJoint
+                ),
+            )
+        raise ValueError(
+            f"Unsupported USD joint type '{prim.GetTypeName()}' at {prim.GetPath()}."
         )
 
     def _build_joints(self) -> list[Joint]:
@@ -508,13 +518,11 @@ class USDModelFactory(ModelFactory):
                     )
                 )
                 frame_joints.append(
-                    Joint(
+                    FixedJoint(
                         math=self.math,
                         name=f"{parent_name}_to_{child_name}_fixed",
                         parent=parent_name,
                         child=child_name,
-                        type="fixed",
-                        axis=None,
                         origin=Pose.build(
                             np.array(
                                 [translate[0], translate[1], translate[2]], dtype=float
@@ -522,7 +530,7 @@ class USDModelFactory(ModelFactory):
                             rpy,
                             self.math,
                         ),
-                        limit=Limits.resolve(None, "fixed"),
+                        limit=Limits.resolve(None, FixedJoint),
                     )
                 )
                 existing_names.add(child_name)

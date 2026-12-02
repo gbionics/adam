@@ -1,5 +1,15 @@
 from .abc_factories import ModelFactory
-from .description import Inertia, Inertial, Joint, Limits, Link, Pose
+from .description import (
+    FixedJoint,
+    Inertia,
+    Inertial,
+    Joint,
+    Limits,
+    Link,
+    Pose,
+    PrismaticJoint,
+    RevoluteJoint,
+)
 from .factory import build_model_factory
 from .model import Model
 from .std_factories.std_joint import StdJoint

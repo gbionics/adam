@@ -7,6 +7,7 @@ import numpy as np
 from scipy.spatial.transform import Rotation as R
 
 from adam.core.backends import to_numpy
+from adam.model.description import FixedJoint, PrismaticJoint, RevoluteJoint
 from adam.model.model import Model
 from adam.model.std_factories.std_model import URDFModelFactory
 from adam.model.visuals import (
@@ -382,38 +383,39 @@ def model_to_usd_stage(
             continue
 
         joint_path = f"{joints_scope_path}/{joint.name}"
-        if joint.type in {"revolute", "continuous"}:
-            joint_prim = UsdPhysics.RevoluteJoint.Define(stage, joint_path)
-            axis = to_numpy(joint.axis).reshape(-1)
-            _write_joint_axis(joint_prim, axis, Sdf, Gf)
-            if (
-                joint.limit is not None
-                and np.isfinite(_to_float(joint.limit.lower))
-                and np.isfinite(_to_float(joint.limit.upper))
-                and joint.type == "revolute"
-            ):
-                joint_prim.CreateLowerLimitAttr(
-                    np.degrees(_to_float(joint.limit.lower))
+        match joint:
+            case RevoluteJoint(axis=axis, continuous=continuous):
+                joint_prim = UsdPhysics.RevoluteJoint.Define(stage, joint_path)
+                _write_joint_axis(joint_prim, axis, Sdf, Gf)
+                if (
+                    joint.limit is not None
+                    and np.isfinite(_to_float(joint.limit.lower))
+                    and np.isfinite(_to_float(joint.limit.upper))
+                    and not continuous
+                ):
+                    joint_prim.CreateLowerLimitAttr(
+                        np.degrees(_to_float(joint.limit.lower))
+                    )
+                    joint_prim.CreateUpperLimitAttr(
+                        np.degrees(_to_float(joint.limit.upper))
+                    )
+            case PrismaticJoint(axis=axis):
+                joint_prim = UsdPhysics.PrismaticJoint.Define(stage, joint_path)
+                _write_joint_axis(joint_prim, axis, Sdf, Gf)
+                if (
+                    joint.limit is not None
+                    and np.isfinite(_to_float(joint.limit.lower))
+                    and np.isfinite(_to_float(joint.limit.upper))
+                ):
+                    # Prismatic limits are linear (metres) — no angle conversion.
+                    joint_prim.CreateLowerLimitAttr(_to_float(joint.limit.lower))
+                    joint_prim.CreateUpperLimitAttr(_to_float(joint.limit.upper))
+            case FixedJoint():
+                joint_prim = UsdPhysics.FixedJoint.Define(stage, joint_path)
+            case _:
+                raise ValueError(
+                    f"Unsupported joint type for USD conversion: {joint.type}"
                 )
-                joint_prim.CreateUpperLimitAttr(
-                    np.degrees(_to_float(joint.limit.upper))
-                )
-        elif joint.type == "prismatic":
-            joint_prim = UsdPhysics.PrismaticJoint.Define(stage, joint_path)
-            axis = to_numpy(joint.axis).reshape(-1)
-            _write_joint_axis(joint_prim, axis, Sdf, Gf)
-            if (
-                joint.limit is not None
-                and np.isfinite(_to_float(joint.limit.lower))
-                and np.isfinite(_to_float(joint.limit.upper))
-            ):
-                # Prismatic limits are linear (metres) — no angle conversion.
-                joint_prim.CreateLowerLimitAttr(_to_float(joint.limit.lower))
-                joint_prim.CreateUpperLimitAttr(_to_float(joint.limit.upper))
-        elif joint.type == "fixed":
-            joint_prim = UsdPhysics.FixedJoint.Define(stage, joint_path)
-        else:
-            raise ValueError(f"Unsupported joint type for USD conversion: {joint.type}")
 
         joint_prim.CreateBody0Rel().SetTargets([link_paths[joint.parent]])
         joint_prim.CreateBody1Rel().SetTargets([link_paths[joint.child]])

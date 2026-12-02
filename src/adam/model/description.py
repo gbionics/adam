@@ -6,9 +6,10 @@ Factories (:class:`~adam.model.abc_factories.ModelFactory`) build these from URD
 USD; :class:`~adam.model.Model` assembles them into a kinematic tree.
 """
 
+import abc
 import dataclasses
 import math
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, ClassVar
 
 import numpy as np
 import numpy.typing as npt
@@ -88,9 +89,10 @@ class Limits:
     velocity: npt.ArrayLike
 
     @staticmethod
-    def resolve(limit: "Limits | None", joint_type: str) -> "Limits":
+    def resolve(limit: "Limits | None", joint_type: "str | type[Joint]") -> "Limits":
         """Normalize joint limits, filling defaults when unspecified."""
-        default_limit = math.inf if joint_type == "prismatic" else 2 * math.pi
+        is_prismatic = joint_type is PrismaticJoint or joint_type == "prismatic"
+        default_limit = math.inf if is_prismatic else 2 * math.pi
         if limit is None:
             return Limits(
                 lower=-default_limit,
@@ -106,63 +108,123 @@ class Limits:
         )
 
 
-ACTUATED_JOINT_TYPES = ("revolute", "continuous", "prismatic")
 AXIS_TOLERANCE = 1e-6  # accepted deviation of a joint axis from unit length
 
 
+def _unit_axis(axis: npt.ArrayLike | None, joint_name: str = "") -> np.ndarray:
+    if axis is None:
+        raise ValueError(f"Joint '{joint_name}' requires a 3D unit vector axis.")
+    vec = to_numpy(axis).reshape(3)
+    norm = float(np.linalg.norm(vec))
+    if abs(norm - 1.0) > AXIS_TOLERANCE:
+        raise ValueError(
+            f"Joint '{joint_name}' axis must be a unit vector (norm is {norm:.6g})."
+        )
+    # Model files round axes (e.g. 0.965926 for cos 15 deg), but the joint rotation
+    # is orthogonal only for a unit axis, and the algorithms invert it by transposing.
+    return vec / norm
+
+
 @dataclasses.dataclass
-class Joint:
-    """Kinematic joint connecting a parent link to a child link."""
+class Joint(abc.ABC):
+    """Base kinematic joint connecting a parent link to a child link."""
 
     math: SpatialMath
     name: str
     parent: str
     child: str
-    type: str
-    axis: np.ndarray | None  # (3,) static unit axis on the host, None for fixed joints
     origin: Pose
     limit: Limits
-    idx: int | None = None
+    idx: int | None = dataclasses.field(default=None, kw_only=True)
 
-    def __post_init__(self) -> None:
-        if self.axis is None:
-            return
-        axis = np.asarray(to_numpy(self.axis), dtype=np.float64).reshape(3)
-        self.axis = self._unit_axis(axis) if self.type in ACTUATED_JOINT_TYPES else axis
+    nq: ClassVar[int]
+    nv: ClassVar[int]
 
-    def _unit_axis(self, axis: np.ndarray) -> np.ndarray:
-        norm = float(np.linalg.norm(axis))
-        if abs(norm - 1.0) > AXIS_TOLERANCE:
-            raise ValueError(
-                f"Joint '{self.name}' axis must be a unit vector (norm is {norm:.6g})."
-            )
-        # Model files round axes (e.g. 0.965926 for cos 15 deg), but the joint rotation
-        # is orthogonal only for a unit axis, and the algorithms invert it by transposing.
-        return axis / norm
-
-    def _screw(self) -> np.ndarray:
-        """Host motion subspace (6,) ``[linear; angular]`` of the joint."""
-        if self.type == "fixed":
-            return np.zeros(6)
-        if self.type in ("revolute", "continuous"):
-            return np.concatenate([np.zeros(3), self.axis])
-        if self.type == "prismatic":
-            return np.concatenate([self.axis, np.zeros(3)])
-        raise ValueError(f"Unsupported joint type: {self.type!r}")
-
-    def motion_subspace(self) -> npt.ArrayLike:
-        """Return the 6x1 motion subspace of the joint."""
-        return self.math.asarray(self._screw()[:, None])
+    @property
+    @abc.abstractmethod
+    def type(self) -> str:
+        """Joint type name (e.g. ``'fixed'``, ``'revolute'``, ``'continuous'``, ``'prismatic'``)."""
 
     def origin_transform(self) -> npt.ArrayLike:
         """Return the parent-to-child homogeneous transform at ``q = 0``."""
         return self.origin.as_se3(self.math).as_matrix()
 
+    @abc.abstractmethod
+    def motion_subspace(self) -> npt.ArrayLike:
+        """Return the ``(6, nv)`` (or ``(6, 1)`` for fixed) motion subspace of the joint."""
+
+    @abc.abstractmethod
     def homogeneous(self, q: npt.ArrayLike) -> npt.ArrayLike:
         """Return the parent-to-child homogeneous transform at joint value ``q``."""
-        screw = ScrewMotion(self._screw(), self.math)
-        origin = self.origin.as_se3(self.math)
-        return screw.transform(self.math.scalar(q), origin).as_matrix()
+
+
+@dataclasses.dataclass
+class FixedJoint(Joint):
+    """Zero-DoF rigid connection."""
+
+    nq: ClassVar[int] = 0
+    nv: ClassVar[int] = 0
+
+    @property
+    def type(self) -> str:
+        return "fixed"
+
+    def motion_subspace(self) -> npt.ArrayLike:
+        return self.math.asarray(np.zeros((6, 1)))
+
+    def homogeneous(self, q: npt.ArrayLike) -> npt.ArrayLike:
+        return self.origin_transform()
+
+
+@dataclasses.dataclass
+class _AxisJoint(Joint):
+    """Single-axis 1-DoF joint driven by a constant 6-D screw."""
+
+    axis: np.ndarray
+    nq: ClassVar[int] = 1
+    nv: ClassVar[int] = 1
+
+    def __post_init__(self) -> None:
+        self.axis = _unit_axis(self.axis, self.name)
+
+    @abc.abstractmethod
+    def _screw(self) -> np.ndarray: ...
+
+    def motion_subspace(self) -> npt.ArrayLike:
+        return self.math.asarray(self._screw()[:, None])
+
+    def homogeneous(self, q: npt.ArrayLike) -> npt.ArrayLike:
+        return (
+            ScrewMotion(self._screw(), self.math)
+            .transform(self.math.scalar(q), self.origin.as_se3(self.math))
+            .as_matrix()
+        )
+
+
+@dataclasses.dataclass
+class RevoluteJoint(_AxisJoint):
+    """Single-axis rotational joint (bounded revolute or unbounded continuous)."""
+
+    continuous: bool = False
+
+    @property
+    def type(self) -> str:
+        return "continuous" if self.continuous else "revolute"
+
+    def _screw(self) -> np.ndarray:
+        return np.concatenate([np.zeros(3), self.axis])
+
+
+@dataclasses.dataclass
+class PrismaticJoint(_AxisJoint):
+    """Single-axis translational joint."""
+
+    @property
+    def type(self) -> str:
+        return "prismatic"
+
+    def _screw(self) -> np.ndarray:
+        return np.concatenate([self.axis, np.zeros(3)])
 
 
 @dataclasses.dataclass(frozen=True, slots=True)

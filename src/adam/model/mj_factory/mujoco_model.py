@@ -6,7 +6,17 @@ from scipy.spatial.transform import Rotation as R
 
 from adam.core.spatial_math import SpatialMath
 from adam.model.abc_factories import ModelFactory, partition_links_and_frames
-from adam.model.description import Inertia, Inertial, Joint, Limits, Link, Pose
+from adam.model.description import (
+    FixedJoint,
+    Inertia,
+    Inertial,
+    Joint,
+    Limits,
+    Link,
+    Pose,
+    PrismaticJoint,
+    RevoluteJoint,
+)
 from adam.model.visuals import Visual
 
 from .mujoco_visual import MujocoVisualBuilder
@@ -131,51 +141,43 @@ class MujocoModelFactory(ModelFactory):
                 xyz = xyz + R.from_quat(body_quat, scalar_first=True).apply(j_pos)
         return Pose.build(xyz, _quat_to_rpy(body_quat), self.math)
 
-    def _build_limits(self, joint_id: int, joint_type: str) -> Optional[Limits]:
-        if joint_type == "fixed":
-            return None
+    def _build_limits(self, joint_id: int) -> Optional[Limits]:
         if not bool(self.mj_model.jnt_limited[joint_id]):
             return None
         lower, upper = self.mj_model.jnt_range[joint_id]
         return Limits(lower=lower, upper=upper, effort=None, velocity=None)
 
-    def _joint_type(self, mj_type: int) -> str:
-        if mj_type == self.mujoco.mjtJoint.mjJNT_HINGE:
-            return "revolute"
-        if mj_type == self.mujoco.mjtJoint.mjJNT_SLIDE:
-            return "prismatic"
-        return "unsupported"
-
-    def _build_joint(
-        self,
-        body_id: int,
-        joint_id: Optional[int],
-        parent_name: str,
-        joint_type: str,
-    ) -> Joint:
-        child_name = self._body_name(body_id)
-        name = (
-            self._joint_name(joint_id)
-            if joint_id is not None
-            else f"{parent_name}_to_{child_name}_fixed"
-        )
-        axis = (
-            self.math.asarray(np.array(self.mj_model.jnt_axis[joint_id], dtype=float))
-            if joint_type != "fixed" and joint_id is not None
-            else None
-        )
-        limit = (
-            self._build_limits(joint_id, joint_type) if joint_id is not None else None
-        )
-        return Joint(
+    def _build_fixed_joint(
+        self, parent_name: str, child_name: str, origin: Pose
+    ) -> FixedJoint:
+        return FixedJoint(
             math=self.math,
-            name=name,
+            name=f"{parent_name}_to_{child_name}_fixed",
             parent=parent_name,
             child=child_name,
-            type=joint_type,
-            axis=axis,
+            origin=origin,
+            limit=Limits.resolve(None, FixedJoint),
+        )
+
+    def _build_actuated_joint(
+        self, body_id: int, joint_id: int, parent_name: str
+    ) -> Optional[Joint]:
+        mj_type = int(self.mj_model.jnt_type[joint_id])
+        joint_cls = {
+            self.mujoco.mjtJoint.mjJNT_HINGE: RevoluteJoint,
+            self.mujoco.mjtJoint.mjJNT_SLIDE: PrismaticJoint,
+        }.get(mj_type)
+        if joint_cls is None:
+            # Skip free/ball joints; base pose is provided externally.
+            return None
+        return joint_cls(
+            math=self.math,
+            name=self._joint_name(joint_id),
+            parent=parent_name,
+            child=self._body_name(body_id),
+            axis=np.array(self.mj_model.jnt_axis[joint_id], dtype=float),
             origin=self._joint_origin(body_id, joint_id),
-            limit=Limits.resolve(limit, joint_type),
+            limit=Limits.resolve(self._build_limits(joint_id), joint_cls),
         )
 
     def _build_joints(self) -> list[Joint]:
@@ -190,28 +192,18 @@ class MujocoModelFactory(ModelFactory):
 
             if joint_num == 0:
                 joints.append(
-                    self._build_joint(
-                        body_id=body_id,
-                        joint_id=None,
-                        parent_name=parent_name,
-                        joint_type="fixed",
+                    self._build_fixed_joint(
+                        parent_name,
+                        self._body_name(body_id),
+                        self._joint_origin(body_id, None),
                     )
                 )
                 continue
 
             for joint_id in range(joint_start, joint_start + joint_num):
-                joint_type = self._joint_type(int(self.mj_model.jnt_type[joint_id]))
-                if joint_type == "unsupported":
-                    # Skip free/ball joints; base pose is provided externally.
-                    continue
-                joints.append(
-                    self._build_joint(
-                        body_id=body_id,
-                        joint_id=joint_id,
-                        parent_name=parent_name,
-                        joint_type=joint_type,
-                    )
-                )
+                joint = self._build_actuated_joint(body_id, joint_id, parent_name)
+                if joint is not None:
+                    joints.append(joint)
         return joints
 
     def _site_name(self, site_id: int) -> str:
@@ -251,15 +243,10 @@ class MujocoModelFactory(ModelFactory):
                 )
             )
             site_joints.append(
-                Joint(
-                    math=self.math,
-                    name=f"{parent_name}_to_{site_name}_fixed",
-                    parent=parent_name,
-                    child=site_name,
-                    type="fixed",
-                    axis=None,
-                    origin=Pose.build(site_pos, _quat_to_rpy(site_quat), self.math),
-                    limit=Limits.resolve(None, "fixed"),
+                self._build_fixed_joint(
+                    parent_name,
+                    site_name,
+                    Pose.build(site_pos, _quat_to_rpy(site_quat), self.math),
                 )
             )
             existing_names.add(site_name)
