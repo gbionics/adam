@@ -11,7 +11,7 @@ synchronizes with the host, which keeps the algorithms usable with CUDA graphs,
 from __future__ import annotations
 
 import abc
-import sys
+import functools
 
 import numpy as np
 
@@ -144,21 +144,22 @@ class NumpyOps(_NumpyProtocolOps):
     eager = True  # values are concrete, so data-dependent checks are free
 
 
+@functools.singledispatch
 def _to_host_array(x):
-    if isinstance(x, (list, tuple)):
-        return [_to_host_array(v) for v in x]
-    casadi_tensor = sys.modules.get("adam.casadi.casadi_tensor")
-    if casadi_tensor is not None and isinstance(x, casadi_tensor.CasadiTensor):
-        x = x.to_casadi()
-    torch = sys.modules.get("torch")
-    if torch is not None and torch.is_tensor(x):
-        return x.detach().cpu().numpy()
-    cs = sys.modules.get("casadi")
-    if cs is not None and isinstance(x, (cs.DM, cs.SX, cs.MX)):
-        return cs.DM(x).full()
     return x
 
 
+@_to_host_array.register(list)
+@_to_host_array.register(tuple)
+def _to_host_sequence(x):
+    return [_to_host_array(v) for v in x]
+
+
+def register_to_numpy(array_type: type, converter) -> None:
+    """Register a host-array converter used by :func:`to_numpy` for ``array_type``."""
+    _to_host_array.register(array_type, converter)
+
+
 def to_numpy(x) -> np.ndarray:
-    """Host float64 copy of a numeric array (NumPy, JAX, PyTorch, CasADi)."""
+    """Host float64 array from a numeric value (NumPy, JAX, PyTorch, CasADi)."""
     return np.asarray(_to_host_array(x), dtype=np.float64)

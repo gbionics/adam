@@ -188,6 +188,19 @@ class CasadiTensor(NDArrayOperatorsMixin):
             f"Cannot convert {self.ndim}-D CasadiTensor of shape {self.shape} to 2-D CasADi."
         )
 
+    def __array__(self, dtype=None, copy=None) -> np.ndarray:
+        if copy is False:
+            raise ValueError(
+                "Cannot view CasadiTensor as a NumPy array without copying."
+            )
+        raw = (
+            self.data.full()
+            if isinstance(self.data, cs.DM)
+            else cs.evalf(self.data).full()
+        )
+        arr = raw.reshape(self.shape)
+        return arr if dtype is None else arr.astype(dtype, copy=False)
+
     def _broadcast_data(self, target_shape: tuple[int, ...]):
         if self.shape == target_shape:
             return self.data

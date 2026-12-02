@@ -6,10 +6,14 @@ import casadi as cs
 import numpy as np
 
 from adam.casadi.casadi_tensor import CasadiTensor
-from adam.core.backends import _NumpyProtocolOps, _contains_any
+from adam.core.backends import _NumpyProtocolOps, _contains_any, register_to_numpy
 from adam.core.spatial_math import SpatialMath as _SpatialMath
 
 _CASADI_TYPES = (CasadiTensor, cs.SX, cs.MX, cs.DM)
+
+register_to_numpy(cs.DM, lambda x: x.full())
+register_to_numpy(cs.SX, lambda x: cs.evalf(x).full())
+register_to_numpy(cs.MX, lambda x: cs.evalf(x).full())
 
 
 class CasadiOps(_NumpyProtocolOps):

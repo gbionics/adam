@@ -5,8 +5,10 @@ from __future__ import annotations
 import numpy as np
 import torch
 
-from adam.core.backends import _Ops, _contains_any
+from adam.core.backends import _Ops, _contains_any, register_to_numpy
 from adam.core.spatial_math import SpatialMath as _SpatialMath
+
+register_to_numpy(torch.Tensor, lambda x: x.detach().cpu().numpy())
 
 
 def default_device(device: torch.device | str | None = None) -> torch.device:
