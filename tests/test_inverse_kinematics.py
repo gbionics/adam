@@ -1,6 +1,6 @@
 import numpy as np
 import pytest
-from conftest import RobotCfg, State
+from conftest import RobotCfg, State, get_robot_model_path
 from liecasadi import SO3
 
 from adam.casadi import KinDynComputations
@@ -69,7 +69,7 @@ def _build_ik_pose(robot_cfg: RobotCfg) -> InverseKinematics:
 
 
 def test_inverse_kinematics_reuses_frame_functions_and_tracks_root_changes():
-    model_path = "tests/resources/stickbot.urdf"
+    model_path = get_robot_model_path("StickBot")
     kd = KinDynComputations(model_path)
     ik = InverseKinematics(model_path, kd.model.actuated_joints)
     original = ik.kd.forward_kinematics_fun

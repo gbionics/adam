@@ -1,7 +1,7 @@
 import casadi as cs
 import numpy as np
 import pytest
-from conftest import RobotCfg, State
+from conftest import RobotCfg, State, get_robot_model_path
 
 from adam.casadi import CasadiTensor, KinDynComputations
 
@@ -19,7 +19,7 @@ def setup_test(tests_setup) -> KinDynComputations | RobotCfg | State:
 
 
 def test_casadi_uses_single_unified_model_and_algorithms():
-    kd = KinDynComputations("tests/resources/stickbot.urdf")
+    kd = KinDynComputations(get_robot_model_path("StickBot"))
 
     jacobian_dot = kd.jacobian_dot(
         "l_sole",
@@ -369,7 +369,7 @@ def test_casadi_tensor_ops_match_numpy(sym_cls):
 
 
 def test_casadi_mx_kinematics_dynamics_and_gradients():
-    kd = KinDynComputations("tests/resources/stickbot.urdf")
+    kd = KinDynComputations(get_robot_model_path("StickBot"))
     n = kd.NDoF
     rng = np.random.default_rng(42)
 
@@ -528,7 +528,7 @@ def test_casadi_mx_kinematics_dynamics_and_gradients():
 
 @pytest.mark.parametrize("sym_cls", [cs.SX, cs.MX])
 def test_casadi_zero_dof(sym_cls):
-    kd = KinDynComputations("tests/resources/stickbot.urdf", joints_name_list=[])
+    kd = KinDynComputations(get_robot_model_path("StickBot"), joints_name_list=[])
     assert kd.NDoF == 0
     H = sym_cls.sym("H", 4, 4)
     s = sym_cls.sym("s", 0)
@@ -556,7 +556,7 @@ def test_build_casadi_function_rejects_unknown_input():
 def test_fun_representation_override():
     from adam.core.constants import Representations
 
-    kd = KinDynComputations("tests/resources/stickbot.urdf", joints_name_list=None)
+    kd = KinDynComputations(get_robot_model_path("StickBot"), joints_name_list=None)
     kd.set_frame_velocity_representation(Representations.MIXED_REPRESENTATION)
 
     rng = np.random.default_rng(0)
