@@ -87,6 +87,7 @@ BSD 3-Clause License – `view license <https://choosealicense.com/licenses/bsd-
    guides/mujoco
    guides/usd
    guides/troubleshooting
+   guides/migration
 
 .. toctree::
    :maxdepth: 2
