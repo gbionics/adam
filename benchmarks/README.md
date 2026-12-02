@@ -31,6 +31,7 @@ found locally is listed under `not_measured` in the JSON instead of being downlo
 ```bash
 uv run --group bench-gpu python benchmarks/benchmark_dynamics.py --backend torch --device cuda --output out.json
 uv run --group bench-gpu pytest tests/test_batched_api.py   # includes CUDA device tests
+uv run --group bench-cpu pytest benchmarks                  # checks of this script (not in CI)
 ```
 
 PyTorch >= 2.14 builds Triton launchers for some eager CUDA kernels and needs Python
