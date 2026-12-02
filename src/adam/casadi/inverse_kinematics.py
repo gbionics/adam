@@ -88,8 +88,8 @@ class InverseKinematics:
         self.opti.solver("ipopt", solver_settings)
 
     def _forward_kinematics_function(self, frame: str) -> cs.Function:
-        root = self.kd.model.tree.root
-        key = (root, frame)
+        # *_fun() captures the floating base: re-rooting self.kd must not reuse old functions
+        key = (self.kd.model.tree.root, frame)
         if key not in self._forward_kinematics_functions:
             self._forward_kinematics_functions[key] = self.kd.forward_kinematics_fun(
                 frame

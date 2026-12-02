@@ -3,6 +3,8 @@ from __future__ import annotations
 import pathlib
 from typing import Any
 
+from adam.core.backends import NumpyOps
+from adam.core.spatial_math import SpatialMath
 from adam.model.abc_factories import ModelFactory
 from adam.model.std_factories.std_model import URDFModelFactory
 
@@ -70,24 +72,16 @@ def _parse_usd_description(description: Any) -> tuple[Any, str | None] | None:
     return None
 
 
-_HOST_MATH = None
+def build_model_factory(
+    description: Any, math: SpatialMath | None = None
+) -> ModelFactory:
+    """Return a ModelFactory from a URDF, MuJoCo model, or OpenUSD model.
 
-
-def _default_host_math():
-    """Return a shared, stateless NumPy SpatialMath for parsing static model descriptions."""
-    global _HOST_MATH
-    if _HOST_MATH is None:
-        from adam.core.backends import NumpyOps
-        from adam.core.spatial_math import SpatialMath
-
-        _HOST_MATH = SpatialMath(NumpyOps())
-    return _HOST_MATH
-
-
-def build_model_factory(description: Any, math=None) -> ModelFactory:
-    """Return a ModelFactory from a URDF, MuJoCo model, or OpenUSD model."""
+    ``math`` defaults to NumPy: model descriptions are static host data, converted to the
+    algorithm backend by :meth:`~adam.model.Model.to_model_data`.
+    """
     if math is None:
-        math = _default_host_math()
+        math = SpatialMath(NumpyOps())
 
     if _is_mujoco_model(description):
 
