@@ -17,7 +17,7 @@ except ImportError:  # pragma: no cover - optional dependency
     viser = None
 
 from adam.core.backends import to_numpy
-from adam.model.abc_factories import Pose
+from adam.model.description import Pose
 from adam.model.kindyn_mixin import KinDynFactoryMixin
 from adam.model.visuals import (
     BoxVisualGeometry,

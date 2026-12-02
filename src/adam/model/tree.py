@@ -4,7 +4,7 @@ from typing import Iterable, Iterator, Union
 import numpy.typing as npt
 
 from adam.core.spatial_math import SE3, Twist
-from adam.model.abc_factories import Joint, Link
+from adam.model.description import Joint, Link
 
 
 class ReversedJoint(Joint):

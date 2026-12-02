@@ -4,7 +4,7 @@ import pathlib
 
 import urdf_parser_py.urdf
 
-from adam.model.abc_factories import Pose
+from adam.model.description import Pose
 from adam.model.visuals import (
     BoxVisualGeometry,
     CylinderVisualGeometry,

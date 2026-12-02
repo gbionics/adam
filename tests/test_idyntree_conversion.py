@@ -229,7 +229,7 @@ def test_aba(setup_test):
 
 
 def test_to_idyntree_joint_rejects_unsupported_type():
-    from adam.model.abc_factories import Joint, Limits, Pose
+    from adam.model.description import Joint, Limits, Pose
     from adam.model.conversions.idyntree import to_idyntree_joint
     from adam.numpy.numpy_like import SpatialMath
 
@@ -249,7 +249,7 @@ def test_to_idyntree_joint_rejects_unsupported_type():
 
 
 def test_to_idyntree_solid_shape_preserves_material_color():
-    from adam.model.abc_factories import Pose
+    from adam.model.description import Pose
     from adam.model.conversions.idyntree import to_idyntree_solid_shape
     from adam.model.visuals import BoxVisualGeometry, Visual, VisualMaterial
     from adam.numpy.numpy_like import SpatialMath

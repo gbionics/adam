@@ -7,7 +7,7 @@ import numpy as np
 from scipy.spatial.transform import Rotation as R
 
 from adam.core.spatial_math import SpatialMath
-from adam.model.abc_factories import Pose
+from adam.model.description import Pose
 from adam.model.visuals import (
     BoxVisualGeometry,
     CylinderVisualGeometry,

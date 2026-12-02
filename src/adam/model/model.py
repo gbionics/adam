@@ -9,7 +9,8 @@ from typing import Any
 import numpy as np
 
 from adam.core.backends import to_numpy
-from adam.model.abc_factories import Joint, Link, ModelFactory
+from adam.model.abc_factories import ModelFactory
+from adam.model.description import Joint, Link
 from adam.model.tree import Tree
 
 NO_DOF = -1

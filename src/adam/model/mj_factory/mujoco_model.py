@@ -5,16 +5,8 @@ import numpy as np
 from scipy.spatial.transform import Rotation as R
 
 from adam.core.spatial_math import SpatialMath
-from adam.model.abc_factories import (
-    Inertia,
-    Inertial,
-    Joint,
-    Limits,
-    Link,
-    ModelFactory,
-    Pose,
-    partition_links_and_frames,
-)
+from adam.model.abc_factories import ModelFactory, partition_links_and_frames
+from adam.model.description import Inertia, Inertial, Joint, Limits, Link, Pose
 from adam.model.visuals import Visual
 
 from .mujoco_visual import MujocoVisualBuilder

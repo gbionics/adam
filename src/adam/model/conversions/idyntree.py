@@ -2,7 +2,7 @@ import idyntree.bindings
 import urdf_parser_py.urdf
 
 from adam.core.backends import to_numpy
-from adam.model.abc_factories import Joint, Link
+from adam.model.description import Joint, Link
 from adam.model.model import Model
 from adam.model.visuals import (
     BoxVisualGeometry,

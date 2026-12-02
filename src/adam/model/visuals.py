@@ -5,7 +5,7 @@ import dataclasses
 import numpy as np
 from scipy.spatial.transform import Rotation
 
-from adam.model.abc_factories import Pose
+from adam.model.description import Pose
 
 
 @dataclasses.dataclass(frozen=True, slots=True)
