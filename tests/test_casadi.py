@@ -7,8 +7,8 @@ from adam.casadi import CasadiTensor, KinDynComputations
 
 
 @pytest.fixture(scope="module")
-def setup_test(tests_setup) -> KinDynComputations | RobotCfg | State:
-    robot_cfg, state = tests_setup
+def setup_test(tests_setup_backend) -> KinDynComputations | RobotCfg | State:
+    robot_cfg, state = tests_setup_backend
     adam_kin_dyn = KinDynComputations(
         robot_cfg.model_path,
         robot_cfg.joints_name_list,

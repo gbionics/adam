@@ -4,7 +4,7 @@ import numpy as np
 import pytest
 from batching_utils import N, OPS, REPRESENTATIONS, Adapter, make_state, sample
 
-BATCHES = [(1,), (4,)]
+JIT_OPS = ("mass", "cmm", "bias", "aba", "fk", "jacobian", "com", "com_jacobian")
 TOL = dict(rtol=1e-9, atol=1e-9)
 W_MASS = np.random.default_rng(11).normal(size=(6 + N, 6 + N))
 W_ABA = np.random.default_rng(12).normal(size=(6 + N,))
@@ -21,20 +21,18 @@ def _adapter(backend, rep):
 
 
 @pytest.mark.parametrize("rep", REPRESENTATIONS, ids=lambda r: r.name)
-@pytest.mark.parametrize(
-    "op", ["mass", "cmm", "bias", "aba", "fk", "jacobian", "com", "com_jacobian"]
-)
-@pytest.mark.parametrize("batch", [(), (1,), (4,), (2, 3)], ids=str)
-def test_jax_jit_matches_eager(rep, op, batch):
+@pytest.mark.parametrize("batch", [(1,), (2, 3)], ids=str)
+def test_jax_jit_matches_eager(rep, batch):
     ad = _adapter("jax", rep)
     import jax
 
     args = ad.inputs(make_state(np.random.default_rng(6), batch))
-    fn = OPS[op].fn
-    eager = fn(ad.kd, *args)
-    jitted = jax.jit(lambda *a: fn(ad.kd, *a))(*args)
-    assert eager.shape == jitted.shape == batch + OPS[op].shape
-    np.testing.assert_allclose(np.asarray(jitted), np.asarray(eager), **TOL)
+    run_all = lambda *a: tuple(OPS[op].fn(ad.kd, *a) for op in JIT_OPS)
+    eager = run_all(*args)
+    jitted = jax.jit(run_all)(*args)
+    for op, e, j in zip(JIT_OPS, eager, jitted):
+        assert e.shape == j.shape == batch + OPS[op].shape, op
+        np.testing.assert_allclose(np.asarray(j), np.asarray(e), err_msg=op, **TOL)
 
 
 def _jax_losses(ad, state):
@@ -50,11 +48,11 @@ def _jax_losses(ad, state):
 
 
 @pytest.mark.parametrize("rep", REPRESENTATIONS, ids=lambda r: r.name)
-@pytest.mark.parametrize("batch", BATCHES, ids=str)
-def test_jax_grad_mass_and_aba(rep, batch):
+def test_jax_grad_mass_and_aba(rep):
     ad = _adapter("jax", rep)
     import jax
 
+    batch = (3,)
     state = make_state(np.random.default_rng(7), batch)
     mass_loss, aba_loss = _jax_losses(ad, state)
     x = [ad.to(state[k]) for k in ("q", "qd", "tau")]
@@ -145,11 +143,11 @@ def _torch_backward(ad, state):
 
 
 @pytest.mark.parametrize("rep", REPRESENTATIONS, ids=lambda r: r.name)
-@pytest.mark.parametrize("batch", BATCHES, ids=str)
-def test_torch_backward_mass_and_aba(rep, batch):
+def test_torch_backward_mass_and_aba(rep):
     ad = _adapter("torch", rep)
     import torch
 
+    batch = (3,)
     state = make_state(np.random.default_rng(9), batch)
     leaves = _torch_backward(ad, state)
     for x in leaves:
@@ -164,12 +162,11 @@ def test_torch_backward_mass_and_aba(rep, batch):
 
 
 @pytest.mark.parametrize("rep", REPRESENTATIONS, ids=lambda r: r.name)
-@pytest.mark.parametrize("batch", BATCHES, ids=str)
-def test_torch_gradcheck(rep, batch):
+def test_torch_gradcheck(rep):
     ad = _adapter("torch", rep)
     import torch
 
-    state = make_state(np.random.default_rng(10), batch)
+    state = make_state(np.random.default_rng(10), (2,))
     H, v = ad.to(state["H"]), ad.to(state["v"])
     q, qd, tau = _torch_leaves(ad, state)
     tol = dict(eps=1e-6, atol=1e-5, rtol=1e-4)

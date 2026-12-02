@@ -9,13 +9,10 @@ config.update("jax_enable_x64", True)
 
 
 @pytest.fixture(scope="module")
-def setup_test(tests_setup) -> KinDynComputationsParametric | RobotCfg | State:
-    robot_cfg, state = tests_setup
-    # skip the tests if the model is not the StickBot
-    if robot_cfg.robot_name != "StickBot":
-        pytest.skip("Skipping the test because the model is not StickBot")
-    if robot_cfg.root_link is not None:
-        pytest.skip("root link parametrization tested in numpy and casadi only")
+def setup_test(
+    tests_setup_parametric_single,
+) -> KinDynComputationsParametric | RobotCfg | State:
+    robot_cfg, state = tests_setup_parametric_single
     link_name_list = ["chest"]
     adam_kin_dyn = KinDynComputationsParametric(
         robot_cfg.model_path, robot_cfg.joints_name_list, link_name_list

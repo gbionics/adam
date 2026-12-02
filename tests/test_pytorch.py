@@ -3,19 +3,22 @@ import pytest
 import torch
 from conftest import RobotCfg, State, to_numpy
 
-from adam.pytorch import KinDynComputations
+from adam.pytorch import KinDynComputations, KinDynComputationsBatch
+
+
+def test_batch_alias():
+    assert KinDynComputationsBatch is KinDynComputations
 
 
 @pytest.fixture(scope="module")
-def setup_test(tests_setup, device) -> KinDynComputations | RobotCfg | State:
-    robot_cfg, state = tests_setup
-    if robot_cfg.root_link is not None:
-        pytest.skip("root link parametrization tested in numpy and casadi only")
+def setup_test(tests_setup_backend, device) -> KinDynComputations | RobotCfg | State:
+    robot_cfg, state = tests_setup_backend
     adam_kin_dyn = KinDynComputations(
         robot_cfg.model_path,
         robot_cfg.joints_name_list,
         device=device,
         dtype=torch.float64,
+        root_link=robot_cfg.root_link,
     )
     adam_kin_dyn.set_frame_velocity_representation(robot_cfg.velocity_representation)
     # convert state quantities to torch tensors

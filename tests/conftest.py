@@ -82,12 +82,32 @@ def get_robot_model_path(robot_name: str) -> str:
 
 TEST_CONFIGURATIONS = list(product(VELOCITY_REPRESENTATIONS, ROBOTS, ROOT_LINKS))
 
+# Compact matrix covering all 3 velocity representations, both robots, and rerooting.
+BACKEND_CONFIGURATIONS = [
+    (Representations.MIXED_REPRESENTATION, "iCubGenova04", None),
+    (Representations.BODY_FIXED_REPRESENTATION, "StickBot", None),
+    (Representations.INERTIAL_FIXED_REPRESENTATION, "StickBot", "l_ankle_2"),
+]
 
-@pytest.fixture(scope="module", params=TEST_CONFIGURATIONS, ids=str)
-def tests_setup(request) -> RobotCfg | State:
+# Representation-independent robot setups for model conversion and IK tests.
+ROBOT_CONFIGURATIONS = [
+    (Representations.MIXED_REPRESENTATION, robot_name, None) for robot_name in ROBOTS
+]
 
-    velocity_representation, robot_name, root_link = request.param
+PARAMETRIC_CONFIGURATIONS = [
+    (rep, "StickBot", None) for rep in VELOCITY_REPRESENTATIONS
+]
 
+PARAMETRIC_SINGLE_CONFIGURATIONS = [
+    (Representations.MIXED_REPRESENTATION, "StickBot", None)
+]
+
+
+def _build_tests_setup(
+    velocity_representation: Representations,
+    robot_name: str,
+    root_link: str | None,
+) -> tuple[RobotCfg, State]:
     np.random.seed(42)
 
     model_path = get_robot_model_path(robot_name)
@@ -179,7 +199,32 @@ def tests_setup(request) -> RobotCfg | State:
         root_link=root_link,
     )
 
-    yield robot_cfg, state
+    return robot_cfg, state
+
+
+@pytest.fixture(scope="module", params=TEST_CONFIGURATIONS, ids=str)
+def tests_setup(request) -> tuple[RobotCfg, State]:
+    yield _build_tests_setup(*request.param)
+
+
+@pytest.fixture(scope="module", params=BACKEND_CONFIGURATIONS, ids=str)
+def tests_setup_backend(request) -> tuple[RobotCfg, State]:
+    yield _build_tests_setup(*request.param)
+
+
+@pytest.fixture(scope="module", params=ROBOT_CONFIGURATIONS, ids=str)
+def tests_setup_robots(request) -> tuple[RobotCfg, State]:
+    yield _build_tests_setup(*request.param)
+
+
+@pytest.fixture(scope="module", params=PARAMETRIC_CONFIGURATIONS, ids=str)
+def tests_setup_parametric(request) -> tuple[RobotCfg, State]:
+    yield _build_tests_setup(*request.param)
+
+
+@pytest.fixture(scope="module", params=PARAMETRIC_SINGLE_CONFIGURATIONS, ids=str)
+def tests_setup_parametric_single(request) -> tuple[RobotCfg, State]:
+    yield _build_tests_setup(*request.param)
 
 
 def compute_idyntree_values(

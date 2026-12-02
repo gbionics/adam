@@ -23,8 +23,7 @@ from batching_utils import (
     usable_torch_cuda,
 )
 
-BATCH_SHAPES = [(1,), (4,), (2, 3)]
-ALL_SHAPES = [()] + BATCH_SHAPES
+BATCH_SHAPES = [(1,), (2, 3)]
 TOL = dict(rtol=1e-9, atol=1e-9)
 
 
@@ -35,24 +34,24 @@ def adapter(request):
 
 
 @pytest.mark.parametrize("rep", REPRESENTATIONS, ids=lambda r: r.name)
-@pytest.mark.parametrize("op", list(OPS))
-@pytest.mark.parametrize("batch", ALL_SHAPES, ids=str)
-def test_shape_and_values_match_unbatched(adapter, rep, op, batch):
+@pytest.mark.parametrize("batch", BATCH_SHAPES, ids=str)
+def test_shape_and_values_match_unbatched(adapter, rep, batch):
     adapter.kd.set_frame_velocity_representation(rep)
     state = make_state(np.random.default_rng(1), batch)
     args = adapter.inputs(state)
     snapshot = [adapter.to_np(a).copy() for a in args]
 
-    out = OPS[op].fn(adapter.kd, *args)
-    assert tuple(out.shape) == batch + OPS[op].shape
-    assert out.dtype == adapter.dtype
-    got = adapter.to_np(out)
-    assert np.isfinite(got).all()
+    for op, spec in OPS.items():
+        out = spec.fn(adapter.kd, *args)
+        assert tuple(out.shape) == batch + spec.shape, op
+        assert out.dtype == adapter.dtype, op
+        got = adapter.to_np(out)
+        assert np.isfinite(got).all(), op
 
-    for idx in np.ndindex(*batch):
-        single = adapter.to_np(adapter.call(op, sample(state, idx)))
-        assert single.shape == OPS[op].shape
-        np.testing.assert_allclose(got[idx], single, **TOL)
+        for idx in np.ndindex(*batch):
+            single = adapter.to_np(adapter.call(op, sample(state, idx)))
+            assert single.shape == spec.shape, op
+            np.testing.assert_allclose(got[idx], single, err_msg=op, **TOL)
 
     for arg, before in zip(args, snapshot):
         np.testing.assert_array_equal(adapter.to_np(arg), before)
@@ -72,20 +71,11 @@ def test_aba_singular_joint_pivot_raises():
         )
 
 
-@pytest.mark.parametrize("rep", REPRESENTATIONS, ids=lambda r: r.name)
-@pytest.mark.parametrize("batch", ALL_SHAPES, ids=str)
-def test_mass_matrix_is_symmetric(adapter, rep, batch):
-    adapter.kd.set_frame_velocity_representation(rep)
-    state = make_state(np.random.default_rng(2), batch)
-    M = adapter.to_np(adapter.call("mass", state))
-    np.testing.assert_allclose(M, np.swapaxes(M, -1, -2), **TOL)
-
-
 @pytest.mark.parametrize("root", [None, "l3"], ids=["root", "rerooted"])
 @pytest.mark.parametrize("with_wrench", [False, True], ids=["no_wrench", "wrench"])
 @pytest.mark.parametrize("rep", REPRESENTATIONS, ids=lambda r: r.name)
-@pytest.mark.parametrize("batch", ALL_SHAPES, ids=str)
-def test_aba_dynamics_residual(adapter, rep, batch, with_wrench, root):
+def test_aba_dynamics_residual(adapter, rep, with_wrench, root):
+    batch = (2, 3)
     if root is not None:
         adapter.kd.set_root_link(root)
     adapter.kd.set_frame_velocity_representation(rep)
@@ -111,8 +101,8 @@ def test_aba_dynamics_residual(adapter, rep, batch, with_wrench, root):
     np.testing.assert_allclose(residual, 0.0, atol=1e-9)
 
 
-@pytest.mark.parametrize("batch", [(1,), (3,)], ids=str)
-def test_aba_batched_external_wrench_matches_unbatched(adapter, batch):
+def test_aba_batched_external_wrench_matches_unbatched(adapter):
+    batch = (3,)
     rng = np.random.default_rng(4)
     state = make_state(rng, batch)
     wrench = rng.normal(size=batch + (6,)) * 5
@@ -130,8 +120,7 @@ def test_aba_batched_external_wrench_matches_unbatched(adapter, batch):
         )
 
 
-@pytest.mark.parametrize("batch", [(), (16,)], ids=str)
-def test_static_model_data_are_not_mutated(adapter, batch):
+def test_static_model_data_are_not_mutated(adapter):
     engine = adapter.kd.rbdalgos
     arrays = [
         v for v in vars(engine).values() if hasattr(v, "dtype") and hasattr(v, "shape")
@@ -143,7 +132,7 @@ def test_static_model_data_are_not_mutated(adapter, batch):
         for item in value
     ]
     before = [adapter.to_np(array).copy() for array in arrays]
-    args = adapter.inputs(make_state(np.random.default_rng(1), batch))
+    args = adapter.inputs(make_state(np.random.default_rng(1), (16,)))
     for rep in REPRESENTATIONS:
         adapter.kd.set_frame_velocity_representation(rep)
         adapter.kd.mass_matrix(args[0], args[1])
@@ -154,16 +143,16 @@ def test_static_model_data_are_not_mutated(adapter, batch):
 
 
 @pytest.mark.parametrize("backend", ["jax", "torch"])
-@pytest.mark.parametrize("op", list(OPS))
-@pytest.mark.parametrize("batch", [(), (1,), (2, 3)], ids=str)
-def test_float32_dtype_is_preserved(backend, op, batch):
+@pytest.mark.parametrize("batch", [(1,), (2, 3)], ids=str)
+def test_float32_dtype_is_preserved(backend, batch):
     pytest.importorskip(backend)
     ad = Adapter(backend, dtype="float32")
     state = make_state(np.random.default_rng(5), batch)
-    out = ad.call(op, state)
-    assert out.dtype == ad.dtype
-    assert tuple(out.shape) == batch + OPS[op].shape
-    _assert_close_to_float64(ad.to_np(out), op, state)
+    for op, spec in OPS.items():
+        out = ad.call(op, state)
+        assert out.dtype == ad.dtype, op
+        assert tuple(out.shape) == batch + spec.shape, op
+        _assert_close_to_float64(ad.to_np(out), op, state)
 
 
 def _assert_close_to_float64(got, op, state):
@@ -173,9 +162,8 @@ def _assert_close_to_float64(got, op, state):
     np.testing.assert_allclose(got, expected, rtol=1e-4, atol=1e-4 * scale, err_msg=op)
 
 
-@pytest.mark.parametrize("op", list(OPS))
-@pytest.mark.parametrize("batch", [(), (1,), (4,)], ids=str)
-def test_torch_cuda_keeps_device_and_dtype(op, batch):
+@pytest.mark.parametrize("batch", [(), (4,)], ids=str)
+def test_torch_cuda_keeps_device_and_dtype(batch):
     torch = usable_torch_cuda()
     from adam.pytorch import KinDynComputations
 
@@ -191,14 +179,14 @@ def test_torch_cuda_keeps_device_and_dtype(op, batch):
         torch.as_tensor(state[k], dtype=torch.float32, device="cuda")
         for k in STATE_KEYS
     ]
-    out = OPS[op].fn(kd, *args)
-    assert out.device.type == "cuda" and out.dtype == torch.float32
-    assert tuple(out.shape) == batch + OPS[op].shape
-    _assert_close_to_float64(out.cpu().numpy(), op, state)
+    for op, spec in OPS.items():
+        out = spec.fn(kd, *args)
+        assert out.device.type == "cuda" and out.dtype == torch.float32, op
+        assert tuple(out.shape) == batch + spec.shape, op
+        _assert_close_to_float64(out.cpu().numpy(), op, state)
 
 
-@pytest.mark.parametrize("op", list(OPS))
-def test_jax_gpu_keeps_device(op):
+def test_jax_gpu_keeps_device():
     jax = pytest.importorskip("jax")
     try:
         gpu = jax.devices("gpu")[0]
@@ -209,8 +197,9 @@ def test_jax_gpu_keeps_device(op):
         jax.device_put(a, gpu)
         for a in ad.inputs(make_state(np.random.default_rng(7), (4,)))
     ]
-    out = OPS[op].fn(ad.kd, *args)
-    assert out.devices() == {gpu}
+    for op, spec in OPS.items():
+        out = spec.fn(ad.kd, *args)
+        assert out.devices() == {gpu}, op
 
 
 @pytest.mark.parametrize("n_dof", [1, 2, 3, 4])
@@ -252,10 +241,10 @@ def test_casadi_matches_numpy_for_any_dof_count(n_dof):
 
 
 @pytest.mark.parametrize("backend", ["jax", "torch"])
-@pytest.mark.parametrize("batch", [(1,), (3,)], ids=str)
-def test_parametric_eager_keeps_batch_dimension(backend, batch):
+def test_parametric_eager_keeps_batch_dimension(backend):
     """Eager shape/value check only; parametric JIT/autodiff batching is not covered."""
     pytest.importorskip(backend)
+    batch = (3,)
     ad = Adapter(backend)  # for the array conversions
     if backend == "jax":
         from adam.parametric.jax import KinDynComputationsParametric

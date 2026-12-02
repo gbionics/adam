@@ -94,10 +94,10 @@ def test_inverse_kinematics_reuses_frame_functions_and_tracks_root_changes():
 
 @pytest.fixture(scope="module")
 def ik_reference(
-    tests_setup,
+    tests_setup_robots,
 ) -> tuple[KinDynComputations, RobotCfg, np.ndarray, np.ndarray]:
-    """Expose kd, robot_cfg, H_ref and q_ref (clamped to joint limits) from tests_setup."""
-    robot_cfg, state = tests_setup
+    """Expose kd, robot_cfg, H_ref and q_ref (clamped to joint limits) from tests_setup_robots."""
+    robot_cfg, state = tests_setup_robots
     kd = KinDynComputations(robot_cfg.model_path, robot_cfg.joints_name_list)
 
     lower = np.array(
