@@ -336,3 +336,20 @@ def test_coriolis_term(mujoco_setup):
     tau_adam = kd.coriolis_term(base_transform, q_joints, base_vel, qd)
     kd.g = original_g
     np.testing.assert_allclose(tau_adam, tau_expected, atol=1e-3, rtol=1e-4)
+
+
+def test_models_built_from_one_factory_do_not_share_joint_indices():
+    from adam.model import Model, build_model_factory
+
+    xml = """
+    <mujoco><worldbody><body name="base"><freejoint/><geom size="0.1" mass="1"/>
+      <body name="a" pos="0 0 0.2"><joint name="j1" axis="0 0 1"/><geom size="0.1" mass="1"/>
+        <body name="b" pos="0 0 0.2"><joint name="j2" axis="0 1 0"/><geom size="0.1" mass="1"/>
+        </body></body></body></worldbody></mujoco>
+    """
+    factory = build_model_factory(mujoco.MjModel.from_xml_string(xml))
+    both = Model.build(factory, joints_name_list=["j1", "j2"])
+    only_j2 = Model.build(factory, joints_name_list=["j2"])
+
+    assert (both.joints["j1"].idx, both.joints["j2"].idx) == (0, 1)
+    assert (only_j2.joints["j1"].idx, only_j2.joints["j2"].idx) == (None, 0)

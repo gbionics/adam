@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import copy
 import dataclasses
 import pathlib
 from collections.abc import Mapping
@@ -101,7 +102,8 @@ class Model:
             Model: the model describing the robot
         """
 
-        joints_list = factory.get_joints()
+        # Factories may cache their joints: index copies so that models don't share them.
+        joints_list = [copy.copy(joint) for joint in factory.get_joints()]
         links_list = factory.get_links()
         frames_list = factory.get_frames()
 
@@ -123,6 +125,8 @@ class Model:
             ]
 
         joints_by_name = {joint.name: joint for joint in joints_list}
+        for joint in joints_list:
+            joint.idx = None
         for idx, joint_str in enumerate(joints_name_list):
             joint = joints_by_name.get(joint_str)
             if joint is None:
@@ -284,9 +288,7 @@ def _pack_scalars(items: list, ops):
     """Stack scalar link masses onto ``ops`` without detaching differentiable/symbolic entries."""
     if all(_is_numeric_host(x) for x in items):
         return ops.const(
-            np.array(
-                [float(np.asarray(x).reshape(-1)[0]) for x in items], dtype=np.float64
-            )
+            np.stack([np.asarray(x, dtype=np.float64).reshape(()) for x in items])
         )
     return ops.stack([ops.asarray(x).reshape(()) for x in items])
 
