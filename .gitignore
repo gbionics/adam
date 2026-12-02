@@ -141,3 +141,8 @@ cython_debug/
 # Pycharm
 .idea/*
 *.urdf
+
+# Local environment and generated files
+.python-version
+uv.lock
+docs/code_flow.html
