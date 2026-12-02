@@ -73,6 +73,23 @@ class _Ops(abc.ABC):
         """Array returned to the user."""
         return x
 
+    def broadcast(self, arrays: list, core_dims: list[int]) -> list:
+        """Expand ``arrays`` to a common batch shape; ``core_dims`` are their trailing dims.
+
+        Concatenation does not broadcast, so blocks with different batch shapes (e.g. a
+        static rotation and a batched translation) must be expanded before :meth:`cat`.
+        """
+        batches = [tuple(a.shape[: a.ndim - k]) for a, k in zip(arrays, core_dims)]
+        if batches.count(batches[0]) == len(batches):
+            return (
+                arrays  # np.broadcast_shapes costs microseconds; skip it when aligned
+            )
+        batch = np.broadcast_shapes(*batches)
+        return [
+            a if b == batch else self.expand(a, batch + tuple(a.shape[a.ndim - k :]))
+            for a, b, k in zip(arrays, batches, core_dims)
+        ]
+
     def precision(self):
         return nullcontext()
 

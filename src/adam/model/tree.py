@@ -3,6 +3,7 @@ from typing import Iterable, Iterator, Union
 
 import numpy.typing as npt
 
+from adam.core.spatial_math import SE3, Twist
 from adam.model.abc_factories import Joint, Link
 
 
@@ -32,16 +33,20 @@ class ReversedJoint(Joint):
         self.limit = original.limit
         self.idx = original.idx
         self.original = original
-        adj_H0 = original.math.adjoint(original.origin_transform())
-        self._motion_subspace = -original.math.mtimes(
-            adj_H0, original.motion_subspace()
+        S = self.math.asarray(original.motion_subspace()).reshape(6)
+        moved = (
+            self._pose(original.origin_transform()).adjoint().apply(Twist(S, self.math))
         )
+        self._motion_subspace = -moved.vector[:, None]
+
+    def _pose(self, H) -> SE3:
+        return SE3.from_matrix(self.math.asarray(H), self.math)
 
     def origin_transform(self) -> npt.ArrayLike:
-        return self.math.homogeneous_inverse(self.original.origin_transform())
+        return self._pose(self.original.origin_transform()).inverse().as_matrix()
 
     def homogeneous(self, q: npt.ArrayLike) -> npt.ArrayLike:
-        return self.math.homogeneous_inverse(self.original.homogeneous(q))
+        return self._pose(self.original.homogeneous(q)).inverse().as_matrix()
 
     def motion_subspace(self) -> npt.ArrayLike:
         return self._motion_subspace

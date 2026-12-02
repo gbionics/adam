@@ -62,29 +62,12 @@ class CasadiOps(_NumpyProtocolOps):
 
 
 class SpatialMath(_SpatialMath):
-    """CasADi backend for :class:`~adam.core.spatial_math.SpatialMath` (2-D matrices)."""
+    """CasADi binding of the spatial objects (2-D matrices)."""
 
     def __init__(self, spec=None):
         super().__init__(CasadiOps(output_type=spec))
 
-    def _as_vec(self, x):
-        a = super()._as_vec(x)
-        return a[0] if a.ndim == 2 and a.shape[0] == 1 else a
-
-    def _as_scalar(self, x):
-        a = self._as_ops(x)
+    def scalar(self, x):
+        # CasADi has no 0-D matrices: a 1x1 matrix is a scalar here.
+        a = self.asarray(x)
         return a.reshape(()) if a.size == 1 else a
-
-    def vertcat(self, *x):
-        return cs.vertcat(*[self.asarray(xi) for xi in x])
-
-    def concatenate(self, x, axis: int = 0):
-        # Vectors enter as 1-D arrays, so concatenate the 2-D CasADi matrices directly.
-        arrs = [self.asarray(xi) for xi in x]
-        if axis in {-2, 0}:
-            return cs.vertcat(*arrs)
-        if axis in {-1, 1}:
-            return cs.horzcat(*arrs)
-        raise NotImplementedError(
-            f"CasADi concatenation not implemented for axis={axis}"
-        )

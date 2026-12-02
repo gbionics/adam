@@ -46,11 +46,12 @@ class ParametricLink(Link):
         self.volume, self.visual_data_new = self.compute_volume(
             length_multiplier=self.length_multiplier
         )
-        self.mass = self.math.asarray(self.compute_mass())
+        # Keep the native mass (e.g. a CasADi SX) for the parametric inertia below.
+        self.mass = self.compute_mass()
         inertia_parametric = self.compute_inertia_parametric()
         origin = self.modify_origin()
         self.inertial = Inertial(
-            mass=self.mass, inertia=inertia_parametric, origin=origin
+            mass=self.math.scalar(self.mass), inertia=inertia_parametric, origin=origin
         )
         self.collisions = copy.deepcopy(link.collisions) if build_visuals else []
         if build_visuals:

@@ -7,7 +7,7 @@ import numpy as np
 import numpy.typing as npt
 
 from adam.core.backends import to_numpy
-from adam.core.spatial_math import SpatialMath
+from adam.core.spatial_math import SE3, ScrewMotion, SpatialInertia, SpatialMath
 
 if TYPE_CHECKING:
     from adam.model.visuals import Visual
@@ -30,31 +30,29 @@ class Pose:
     def zero(math: SpatialMath) -> "Pose":
         return Pose.build([0, 0, 0], [0, 0, 0], math)
 
-    def get_xyz(self) -> npt.ArrayLike:
-        return self.xyz
-
-    def get_rpy(self) -> npt.ArrayLike:
-        return self.rpy
+    def as_se3(self, math: SpatialMath) -> SE3:
+        """The transform of this pose: translation ``xyz``, fixed-axis orientation ``rpy``."""
+        return SE3.from_pos_rpy(math.asarray(self.xyz), math.asarray(self.rpy), math)
 
 
 @dataclasses.dataclass(frozen=True, slots=True)
 class Inertia:
     matrix: npt.ArrayLike
-    ixx: npt.DTypeLike
-    ixy: npt.DTypeLike
-    ixz: npt.DTypeLike
-    iyy: npt.DTypeLike
-    iyz: npt.DTypeLike
-    izz: npt.DTypeLike
+    ixx: npt.ArrayLike
+    ixy: npt.ArrayLike
+    ixz: npt.ArrayLike
+    iyy: npt.ArrayLike
+    iyz: npt.ArrayLike
+    izz: npt.ArrayLike
 
     @staticmethod
     def build(
-        ixx: npt.DTypeLike,
-        ixy: npt.DTypeLike,
-        ixz: npt.DTypeLike,
-        iyy: npt.DTypeLike,
-        iyz: npt.DTypeLike,
-        izz: npt.DTypeLike,
+        ixx: npt.ArrayLike,
+        ixy: npt.ArrayLike,
+        ixz: npt.ArrayLike,
+        iyy: npt.ArrayLike,
+        iyz: npt.ArrayLike,
+        izz: npt.ArrayLike,
         math: SpatialMath,
     ) -> "Inertia":
         matrix = math.asarray(
@@ -71,9 +69,6 @@ class Inertia:
         return Inertia.build(
             ixx=0.0, ixy=0.0, ixz=0.0, iyy=0.0, iyz=0.0, izz=0.0, math=math
         )
-
-    def get_matrix(self) -> npt.ArrayLike:
-        return self.matrix
 
 
 @dataclasses.dataclass(frozen=True, slots=True)
@@ -154,18 +149,20 @@ class Joint:
 
     def origin_transform(self) -> npt.ArrayLike:
         """Return the parent-to-child homogeneous transform at ``q = 0``."""
-        return self.math.H_from_Pos_RPY(self.origin.xyz, self.origin.rpy)
+        return self.origin.as_se3(self.math).as_matrix()
 
     def homogeneous(self, q: npt.ArrayLike) -> npt.ArrayLike:
         """Return the parent-to-child homogeneous transform at joint value ``q``."""
-        return self.math.joint_transform(self.origin_transform(), self._screw(), q)
+        screw = ScrewMotion(self._screw(), self.math)
+        origin = self.origin.as_se3(self.math)
+        return screw.transform(self.math.scalar(q), origin).as_matrix()
 
 
 @dataclasses.dataclass(frozen=True, slots=True)
 class Inertial:
     """Inertial description"""
 
-    mass: npt.DTypeLike
+    mass: npt.ArrayLike
     inertia: Inertia
     origin: Pose
 
@@ -176,6 +173,16 @@ class Inertial:
             mass=math.asarray(0.0),
             inertia=Inertia.zero(math),
             origin=Pose.zero(math),
+        )
+
+    def as_spatial_inertia(self, math: SpatialMath) -> SpatialInertia:
+        """Spatial inertia about the link origin; ``origin`` locates and orients the CoM frame."""
+        return SpatialInertia.from_mass_com_inertia(
+            mass=math.scalar(self.mass),
+            com=math.asarray(self.origin.xyz),
+            rotational_inertia=math.asarray(self.inertia.matrix),
+            rpy=math.asarray(self.origin.rpy),
+            math=math,
         )
 
 
@@ -191,19 +198,11 @@ class Link:
 
     def spatial_inertia(self) -> npt.ArrayLike:
         """Return the 6x6 spatial inertia matrix expressed at the link origin."""
-        return self.math.spatial_inertia(
-            self.inertial.inertia.matrix,
-            self.inertial.mass,
-            self.inertial.origin.xyz,
-            self.inertial.origin.rpy,
-        )
+        return self.inertial.as_spatial_inertia(self.math).as_matrix()
 
     def homogeneous(self) -> npt.ArrayLike:
         """Return the homogeneous transform of the link's inertial frame."""
-        return self.math.H_from_Pos_RPY(
-            self.inertial.origin.xyz,
-            self.inertial.origin.rpy,
-        )
+        return self.inertial.origin.as_se3(self.math).as_matrix()
 
 
 def partition_links_and_frames(

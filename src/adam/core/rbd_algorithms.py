@@ -24,8 +24,20 @@ import numpy as np
 
 from adam.core.backends import _Ops
 from adam.core.constants import Representations
-from adam.core.spatial_math import SpatialAlgebra
-from adam.core.tree_components import ABAPivot, FrameChain, JointTransforms
+from adam.core.spatial_math import (
+    SE3,
+    Adjoint,
+    SpatialInertia,
+    SpatialMath,
+    Twist,
+    Wrench,
+)
+from adam.core.tree_components import (
+    ABAPivot,
+    FrameChain,
+    JointTransforms,
+    LevelTransforms,
+)
 from adam.model.model import NO_DOF, ModelData
 
 
@@ -47,11 +59,11 @@ class RBDAlgorithms:
                 frame velocities, used when a call passes ``representation=None``.
         """
         self.ops = ops
-        self.spatial = SpatialAlgebra(ops)
+        self.math = SpatialMath(ops)
         self.frame_velocity_representation = frame_velocity_representation
         self.NDoF = data.num_dofs
         self._data = data
-        self._joints = JointTransforms(data, ops)
+        self._joints = JointTransforms(data, self.math)
 
         const, index = ops.const, ops.index
         chain = data.dof_chain[data.node_of_dof]  # (n, n): DoF j moves joint i
@@ -69,7 +81,7 @@ class RBDAlgorithms:
         self._strict_chain = const(chain & ~np.eye(data.num_dofs, dtype=bool))
         self._eye_dofs = const(np.eye(data.num_dofs))
         self._frames = {
-            name: FrameChain.from_attachment(attachment, data, self.spatial)
+            name: FrameChain.from_attachment(attachment, data, self.math)
             for name, attachment in data.frames.items()
         }
 
@@ -127,7 +139,8 @@ class RBDAlgorithms:
     def forward_kinematics(self, frame: str, base_transform, joint_positions):
         H, q = self._prepare(base_transform, joint_positions)
         f = self._frame(frame)
-        return self.ops.output(self.mm(H, f.pose(f.path_poses(self._joints, q))))
+        frame_pose = self._pose(H) @ f.end_pose(self._joints, q)
+        return self.ops.output(frame_pose.as_matrix())
 
     def link_poses(self, base_transform, joint_positions) -> dict[str, Any]:
         H, q = self._prepare(base_transform, joint_positions)
@@ -145,7 +158,9 @@ class RBDAlgorithms:
         representation: Representations | None = None,
     ):
         H, q = self._prepare(base_transform, joint_positions)
-        return self.ops.output(self._jacobian(frame, H, q, self._rep(representation)))
+        return self.ops.output(
+            self._jacobian(frame, self._pose(H), q, self._rep(representation))
+        )
 
     def relative_jacobian(
         self,
@@ -158,7 +173,7 @@ class RBDAlgorithms:
         f = self._frame(frame)
         poses = f.path_poses(self._joints, q)
         T = f.pose(poses)
-        J = f.joint_jacobian(poses, self.spatial.adjoint_inverse(T))
+        J = f.joint_jacobian(poses, T.adjoint().inverse())
         return self.ops.output(self.mm(self._from_body(T, rep), J))
 
     def jacobian_dot(
@@ -175,25 +190,26 @@ class RBDAlgorithms:
                 base_transform, joint_positions, base_velocity, joint_velocities
             )
             rep = self._rep(representation)
+            base, math = self._pose(H), self.math
             f = self._frame(frame)
             path_poses = f.path_poses(self._joints, q)
             B_H_L = f.pose(path_poses)
-            L_H_B = self.spatial.homogeneous_inverse(B_H_L)
-            B_v_C = self.mv(self._to_body(H, rep), nu)
-            v = self.mv(self.spatial.adjoint(L_H_B), B_v_C)
+            L_H_B = B_H_L.inverse()
+            B_v_C = Twist(self.mv(self._to_body(base, rep), nu), math)
+            v = L_H_B.adjoint().apply(B_v_C)
 
-            base_jacobian = self.spatial.adjoint_inverse(B_H_L)
-            base_jacobian_dot = self.spatial.adjoint_derivative(L_H_B, v)
+            base_jacobian = B_H_L.adjoint().inverse().as_matrix()
+            base_jacobian_dot = L_H_B.adjoint().derivative(v)
             batch_shape = tuple(H.shape[:-2])
             joint_jacobians = [None] * self._data.num_dofs
             joint_jacobian_dots = [None] * self._data.num_dofs
 
             for path_index, dof, S in f.actuated_path():
-                L_H_j = self.mm(L_H_B, path_poses[path_index])
-                J_j = self.mv(self.spatial.adjoint(L_H_j), S)
+                L_X_j = (L_H_B @ path_poses.take(path_index)).adjoint()
+                J_j = L_X_j.apply(Twist(S, math))
                 v = v + J_j * qd[..., dof, None]
-                J_dot_j = self.mv(self.spatial.adjoint_derivative(L_H_j, v), S)
-                joint_jacobians[dof] = J_j
+                J_dot_j = self.mv(L_X_j.derivative(v), S)
+                joint_jacobians[dof] = J_j.vector
                 joint_jacobian_dots[dof] = J_dot_j
 
             zero_column = self.ops.zeros(batch_shape + (6,))
@@ -206,42 +222,31 @@ class RBDAlgorithms:
             if rep == Representations.BODY_FIXED_REPRESENTATION:
                 return self.ops.output(J_dot)
 
-            if rep == Representations.MIXED_REPRESENTATION:
-                adjoint = self.spatial.adjoint_mixed
-                adjoint_derivative = self.spatial.adjoint_mixed_derivative
-                adjoint_inverse = self.spatial.adjoint_mixed_inverse
-            elif rep == Representations.INERTIAL_FIXED_REPRESENTATION:
-                adjoint = self.spatial.adjoint
-                adjoint_derivative = self.spatial.adjoint_derivative
-                adjoint_inverse = self.spatial.adjoint_inverse
-            else:
-                raise NotImplementedError(
-                    f"Unknown frame velocity representation: {rep}"
-                )
-
-            I_H_L = self.mm(H, B_H_L)
-            I_X_L = adjoint(I_H_L)
-            I_X_L_dot = adjoint_derivative(I_H_L, self.mv(I_X_L, v))
+            I_X_L = self._representation_adjoint(base @ B_H_L, rep)
+            I_X_L_dot = I_X_L.derivative(I_X_L.apply(v))
             n = self._data.num_dofs
             zeros_6n = self.ops.zeros(batch_shape + (6, n))
             zeros_n6 = self.ops.zeros(batch_shape + (n, 6))
             identity = self.ops.expand(self._eye_dofs, batch_shape + (n, n))
+            base_to_body = self._representation_adjoint(base, rep).inverse()
             X = self.ops.cat(
                 [
-                    self.ops.cat([adjoint_inverse(H), zeros_6n], -1),
+                    self.ops.cat([base_to_body.as_matrix(), zeros_6n], -1),
                     self.ops.cat([zeros_n6, identity], -1),
                 ],
                 -2,
             )
-            B_H_I = self.spatial.homogeneous_inverse(H)
-            B_H_I_dot = adjoint_derivative(B_H_I, -B_v_C)
+            B_X_I_dot = self._representation_adjoint(base.inverse(), rep).derivative(
+                -B_v_C
+            )
             X_dot = self.ops.cat(
                 [
-                    self.ops.cat([B_H_I_dot, zeros_6n], -1),
+                    self.ops.cat([B_X_I_dot, zeros_6n], -1),
                     self.ops.zeros(batch_shape + (n, 6 + n)),
                 ],
                 -2,
             )
+            I_X_L = I_X_L.as_matrix()
             result = (
                 self.mm(I_X_L_dot, self.mm(J, X))
                 + self.mm(I_X_L, self.mm(J_dot, X))
@@ -251,10 +256,9 @@ class RBDAlgorithms:
 
     def CoM_position(self, base_transform, joint_positions):
         H, q = self._prepare(base_transform, joint_positions)
-        coms = self._transform_point(self._base_poses(q), self._com)
-        return self.ops.output(
-            self._transform_point(H, (coms * self._com_weight[:, None]).sum(-2))
-        )
+        coms = SE3.from_matrix(self._base_poses(q), self.math).act(self._com)
+        com = (coms * self._com_weight[:, None]).sum(-2)
+        return self.ops.output(self._pose(H).act(com))
 
     def CoM_jacobian(
         self,
@@ -264,9 +268,10 @@ class RBDAlgorithms:
     ):
         H, q = self._prepare(base_transform, joint_positions)
         rep = self._rep(representation)
+        base = self._pose(H)
         Ic, F, _ = self._composite_rigid_bodies(q)
-        linear = self._base_rows(Ic, F, self._to_body(H, rep))[..., :3, :]
-        return self.ops.output(self.mm(H[..., :3, :3], linear) / self._total_mass)
+        linear = self._base_rows(Ic, F, self._to_body(base, rep))[..., :3, :]
+        return self.ops.output(self.mm(base.R, linear) / self._total_mass)
 
     def crba(
         self,
@@ -278,7 +283,7 @@ class RBDAlgorithms:
         H, q = self._prepare(base_transform, joint_positions)
         rep = self._rep(representation)
         Ic, F, poses = self._composite_rigid_bodies(q)
-        Q = self._to_body(H, rep)
+        Q = self._to_body(self._pose(H), rep)
         rows = self._base_rows(Ic, F, Q)
         M = self._mass_matrix_from_crba(rows, Q, F, poses)
         Jcm = self._cmm_from_crba(H, Ic, rows, rep)
@@ -293,7 +298,7 @@ class RBDAlgorithms:
         H, q = self._prepare(base_transform, joint_positions)
         rep = self._rep(representation)
         Ic, F, poses = self._composite_rigid_bodies(q)
-        Q = self._to_body(H, rep)
+        Q = self._to_body(self._pose(H), rep)
         rows = self._base_rows(Ic, F, Q)
         return self.ops.output(self._mass_matrix_from_crba(rows, Q, F, poses))
 
@@ -306,7 +311,7 @@ class RBDAlgorithms:
         H, q = self._prepare(base_transform, joint_positions)
         rep = self._rep(representation)
         Ic, F, _ = self._composite_rigid_bodies(q)
-        rows = self._base_rows(Ic, F, self._to_body(H, rep))
+        rows = self._base_rows(Ic, F, self._to_body(self._pose(H), rep))
         return self.ops.output(self._cmm_from_crba(H, Ic, rows, rep))
 
     def rnea(
@@ -322,14 +327,21 @@ class RBDAlgorithms:
         H, q, nu, qd, g = self._prepare(
             base_transform, joint_positions, base_velocity, joint_velocities, g
         )
-        rep = self._rep(representation)
-        B_X_C = self._to_body(H, rep)
-        X = self.spatial.motion_transform_inverse(*self._joints.poses(q))
+        rep, math = self._rep(representation), self.math
+        base = self._pose(H)
+        B_X_C = self._to_body(base, rep)
+        X = self._parent_to_child(q)
         v, c = self._velocities(X, self.mv(B_X_C, nu), qd)
-        a = self._sweep(X, self._bias_base_acceleration(H, nu, g, B_X_C, rep), c)
-        f = self.mv(self._inertia, a) + self._velocity_product_force(v)
-        XT = self.ops.swap(X)
-        F = self._accumulate(f, 1, lambda level, f: self.mv(XT[..., level, :, :], f))
+        base_acc = self._bias_base_acceleration(base, nu, g, B_X_C, rep)
+        a = Twist(self._sweep(X, base_acc, c.vector), math)
+        f = SpatialInertia(self._inertia, math).apply(a) + self._velocity_product_force(
+            v
+        )
+        F = self._accumulate(
+            f.vector,
+            1,
+            X.apply_transpose,
+        )
         tau_base = self.mv(self.ops.swap(B_X_C), F[..., 0, :])
         tau_joints = (self._S * F).sum(-1)[..., self._node_of_dof]
         return self.ops.output(self.ops.cat([tau_base, tau_joints], -1))
@@ -401,25 +413,28 @@ class RBDAlgorithms:
             g,
         )
         rep = self._rep(representation)
-        B_X_C, C_X_B = self._to_body(H, rep), self._from_body(H, rep)
+        base = self._pose(H)
+        B_X_C, C_X_B = self._to_body(base, rep), self._from_body(base, rep)
         nu_b = self.mv(B_X_C, nu)
 
-        X = self.spatial.motion_transform_inverse(*self._joints.poses(q))
+        X = self._parent_to_child(q)
         v, c = self._velocities(X, nu_b, qd)
         tau_nodes = self._joints.node_values(tau)
         # Initial bias force: velocity product minus the external force on each body.
         bias = self._velocity_product_force(v)
         if external_wrenches:
-            bias = bias - self._external_body_forces(external_wrenches, H, q, rep)
-        IA, pA, pivots = self._articulated_bodies(X, c, bias, tau_nodes, check_singular)
+            bias = bias - self._external_body_forces(external_wrenches, base, q, rep)
+        IA, pA, pivots = self._articulated_bodies(
+            X, c.vector, bias.vector, tau_nodes, check_singular
+        )
 
         free_base_acc = self.ops.solve(IA, -pA[..., None])[..., 0]
-        joint_acc = self._joint_accelerations(X, c, free_base_acc, pivots)
+        joint_acc = self._joint_accelerations(X, c.vector, free_base_acc, pivots)
         # Joint accelerations are gravity-free: gravity only shifts the base acceleration.
         base_acc = free_base_acc + self.mv(
-            self._to_body(H, Representations.MIXED_REPRESENTATION), g
+            self._to_body(base, Representations.MIXED_REPRESENTATION), g
         )
-        base_acc = self._base_acceleration(H, C_X_B, nu_b, base_acc, rep)
+        base_acc = self._base_acceleration(base, C_X_B, nu_b, base_acc, rep)
         return self.ops.output(self.ops.cat([base_acc, joint_acc], -1))
 
     def get_total_mass(self):
@@ -431,7 +446,15 @@ class RBDAlgorithms:
         return self.ops.matmul(a, b)
 
     def mv(self, A, x):
-        return self.spatial.mv(A, x)
+        return self.math.mv(A, x)
+
+    def _pose(self, H) -> SE3:
+        return SE3.from_matrix(H, self.math)
+
+    def _parent_to_child(self, q) -> LevelTransforms:
+        """Motion transforms from every parent node to its child, split by level."""
+        transforms = self._joints.poses(q).adjoint().inverse()
+        return LevelTransforms(transforms, self._data.levels, self.math)
 
     def _prepare(self, H, *vectors):
         """Backend arrays sharing one batch shape: ``H`` (..., 4, 4) and vectors (..., k)."""
@@ -441,25 +464,25 @@ class RBDAlgorithms:
         H = self.ops.expand(H, batch + tuple(H.shape[-2:]))
         return (H, *(self.ops.expand(x, batch + tuple(x.shape[-1:])) for x in vectors))
 
-    def _to_body(self, H, rep: Representations):
-        """Map a velocity of the frame at pose ``H`` from ``rep`` to body-fixed."""
-        if rep == Representations.BODY_FIXED_REPRESENTATION:
-            return self._eye6
+    def _representation_adjoint(self, pose: SE3, rep: Representations) -> Adjoint:
+        """Maps body-fixed velocities of the frame at ``pose`` to ``rep`` (not body-fixed)."""
         if rep == Representations.MIXED_REPRESENTATION:
-            return self.spatial.block_diagonal_rotation(self.ops.swap(H[..., :3, :3]))
+            return pose.rotation.adjoint()
         if rep == Representations.INERTIAL_FIXED_REPRESENTATION:
-            return self.spatial.adjoint_inverse(H)
+            return pose.adjoint()
         raise NotImplementedError(f"Unknown frame velocity representation: {rep}")
 
-    def _from_body(self, H, rep: Representations):
-        """Map a body-fixed velocity of the frame at pose ``H`` to ``rep``."""
+    def _to_body(self, pose: SE3, rep: Representations):
+        """Map a velocity of the frame at ``pose`` from ``rep`` to body-fixed, (..., 6, 6)."""
         if rep == Representations.BODY_FIXED_REPRESENTATION:
             return self._eye6
-        if rep == Representations.MIXED_REPRESENTATION:
-            return self.spatial.block_diagonal_rotation(H[..., :3, :3])
-        if rep == Representations.INERTIAL_FIXED_REPRESENTATION:
-            return self.spatial.adjoint(H)
-        raise NotImplementedError(f"Unknown frame velocity representation: {rep}")
+        return self._representation_adjoint(pose, rep).inverse().as_matrix()
+
+    def _from_body(self, pose: SE3, rep: Representations):
+        """Map a body-fixed velocity of the frame at ``pose`` to ``rep``, (..., 6, 6)."""
+        if rep == Representations.BODY_FIXED_REPRESENTATION:
+            return self._eye6
+        return self._representation_adjoint(pose, rep).as_matrix()
 
     def _frame(self, name: str) -> FrameChain:
         if name in self._frames:
@@ -492,39 +515,39 @@ class RBDAlgorithms:
         return summed.reshape(tuple(summed.shape[:-1]) + tail)
 
     def _accumulate(self, x, k: int, transfer: Callable):
-        """Leaves-to-root sum of ``x`` (..., N, *k dims): each node adds ``transfer(level, x)``."""
+        """Leaves-to-root sum of ``x`` (..., N, *k dims): each node adds ``transfer(d, x)``."""
         levels = self._data.levels
         values = [x[(..., level) + (slice(None),) * k] for level in levels]
         for d in range(len(levels) - 1, 0, -1):
-            up = transfer(levels[d], values[d])
+            up = transfer(d, values[d])
             values[d - 1] = values[d - 1] + self._sum_into_parents(d, up, k)
         return self.ops.cat(values, -1 - k)
 
-    def _sweep(self, X, root, drive):
+    def _sweep(self, X: LevelTransforms, root, drive):
         """``x_i = X_i x_parent(i) + drive_i`` with ``x_root = root``, (..., N, 6)."""
         levels = self._data.levels
 
         def step(d, parent):
-            return self.mv(X[..., levels[d], :, :], parent) + drive[..., levels[d], :]
+            return X.apply(d, parent) + drive[..., levels[d], :]
 
         return self.ops.cat(self._propagate(root[..., None, :], 1, step), -2)
 
     # -------------------------------------------------------------- kinematics
-    def _jacobian(self, frame: str, H, q, rep: Representations):
+    def _jacobian(self, frame: str, base: SE3, q, rep: Representations):
         f = self._frame(frame)
         poses = f.path_poses(self._joints, q)
         T = f.pose(poses)
-        L_X_B = self.spatial.adjoint_inverse(T)
-        base = self.mm(L_X_B, self._to_body(H, rep))
-        J = self.ops.cat([base, f.joint_jacobian(poses, L_X_B)], -1)
-        return self.mm(self._from_body(self.mm(H, T), rep), J)
+        L_X_B = T.adjoint().inverse()
+        base_columns = self.mm(L_X_B.as_matrix(), self._to_body(base, rep))
+        J = self.ops.cat([base_columns, f.joint_jacobian(poses, L_X_B)], -1)
+        return self.mm(self._from_body(base @ T, rep), J)
 
     def _base_poses(self, q):
         """Pose of every node in the base frame, (..., N, 4, 4)."""
-        return self._compose_joint_poses(*self._joints.poses(q))
+        return self._compose_joint_poses(self._joints.poses(q))
 
-    def _compose_joint_poses(self, R, p):
-        local, levels = self.spatial.homogeneous(R, p), self._data.levels
+    def _compose_joint_poses(self, joint_poses: SE3):
+        local, levels = joint_poses.as_matrix(), self._data.levels
 
         def step(d, parent):
             return self.mm(parent, local[..., levels[d], :, :])
@@ -532,14 +555,12 @@ class RBDAlgorithms:
         # the root has no joint, so its local pose is the identity
         return self.ops.cat(self._propagate(local[..., :1, :, :], 2, step), -3)
 
-    def _transform_point(self, T, x):
-        return self.mv(T[..., :3, :3], x) + T[..., :3, 3]
-
     def _joint_axes(self, poses):
         """Joint motion axes in the base frame, (..., 6, n)."""
-        R, p = poses[..., :3, :3], poses[..., :3, 3]
-        axes = self.spatial.transform_motion(R, p, self._S)
-        return self.ops.swap(axes[..., self._node_of_dof, :])
+        axes = (
+            SE3.from_matrix(poses, self.math).adjoint().apply(Twist(self._S, self.math))
+        )
+        return self.ops.swap(axes.vector[..., self._node_of_dof, :])
 
     # ----------------------------------------------------------------- inertia
     def _composite_rigid_bodies(self, q):
@@ -547,21 +568,14 @@ class RBDAlgorithms:
 
         The composite forces ``F_i = Ic_i S_i`` are expressed in the base frame.
         """
-        R, p = self._joints.poses(q)
-        X = self.spatial.motion_transform_inverse(R, p)
-        XT = self.ops.swap(X)
-        inertia = self.ops.expand(self._inertia, tuple(X.shape[:-2]) + (6, 6))
-        Ic = self._accumulate(
-            inertia,
-            2,
-            lambda level, I: self.mm(
-                XT[..., level, :, :], self.mm(I, X[..., level, :, :])
-            ),
-        )
-        poses = self._compose_joint_poses(R, p)
-        F = self.spatial.transform_force(
-            poses[..., :3, :3], poses[..., :3, 3], self.mv(Ic, self._S)
-        )
+        math = self.math
+        joint_poses = self._joints.poses(q)
+        X = LevelTransforms(joint_poses.adjoint().inverse(), self._data.levels, math)
+        inertia = self.ops.expand(self._inertia, X.shape + (6, 6))
+        Ic = self._accumulate(inertia, 2, X.congruence)
+        poses = self._compose_joint_poses(joint_poses)
+        joint_forces = SpatialInertia(Ic, math).apply(Twist(self._S, math))
+        F = SE3.from_matrix(poses, math).adjoint().apply_dual(joint_forces).vector
         return Ic[..., 0, :, :], F[..., self._node_of_dof, :], poses
 
     def _base_rows(self, Ic, F, Q):
@@ -582,22 +596,23 @@ class RBDAlgorithms:
         J = self.ops.cat([linear, self.mm(com_coupling, linear) + angular], -2)
         if rep == Representations.BODY_FIXED_REPRESENTATION:
             return J
-        return self.mm(self.spatial.block_diagonal_rotation(H[..., :3, :3]), J)
+        return self.mm(self._pose(H).rotation.adjoint().as_matrix(), J)
 
     # ---------------------------------------------------------------- dynamics
-    def _velocities(self, X, base_velocity, qd):
+    def _velocities(self, X: LevelTransforms, base_velocity, qd) -> tuple[Twist, Twist]:
         """Body velocities ``v`` (..., N, 6) and velocity-product accelerations ``v x vJ``."""
-        vJ = self._S * self._joints.node_values(qd)[..., None]
-        v = self._sweep(X, base_velocity, vJ)
-        return v, self.mv(self.spatial.motion_cross_matrix(v), vJ)
+        math = self.math
+        vJ = Twist(self._S * self._joints.node_values(qd)[..., None], math)
+        v = Twist(self._sweep(X, base_velocity, vJ.vector), math)
+        return v, v.cross(vJ)
 
-    def _velocity_product_force(self, v):
-        return self.mv(self.spatial.force_cross_matrix(v), self.mv(self._inertia, v))
+    def _velocity_product_force(self, v: Twist) -> Wrench:
+        return v.cross_force(SpatialInertia(self._inertia, self.math).apply(v))
 
-    def _bias_base_acceleration(self, H, nu, g, B_X_C, rep: Representations):
+    def _bias_base_acceleration(self, base: SE3, nu, g, B_X_C, rep: Representations):
         """Body-fixed base acceleration due to gravity and to the representation change."""
         world_to_body = (
-            self._to_body(H, Representations.MIXED_REPRESENTATION)
+            self._to_body(base, Representations.MIXED_REPRESENTATION)
             if rep == Representations.BODY_FIXED_REPRESENTATION
             else B_X_C
         )
@@ -605,31 +620,34 @@ class RBDAlgorithms:
         if rep != Representations.MIXED_REPRESENTATION:
             return acceleration
         # a zero mixed acceleration means a body-fixed linear one of -R^T (w x v)
-        linear = -self.mv(
-            B_X_C[..., :3, :3], self.spatial.cross(nu[..., 3:], nu[..., :3])
-        )
+        linear = -self.mv(B_X_C[..., :3, :3], self.math.cross(nu[..., 3:], nu[..., :3]))
         return acceleration + self.ops.cat([linear, self.ops.zeros(linear.shape)], -1)
 
-    def _external_body_forces(self, wrenches: dict, H, q, rep: Representations):
+    def _external_body_forces(self, wrenches: dict, base: SE3, q, rep: Representations):
         """External wrenches as spatial forces on their tree nodes, in node coordinates, (..., N, 6).
 
         A wrench is the dual of its frame velocity in ``rep``, so ``C_X_L^T w`` is the force in
         frame coordinates; the transpose of the node-to-frame motion transform then moves it
         onto the node the frame is rigidly attached to.
         """
+        math = self.math
         total = self.ops.zeros(tuple(q.shape[:-1]) + (len(self._data.names), 6))
         for name, wrench in wrenches.items():
             frame = self._frame(name)
-            T = frame.pose(frame.path_poses(self._joints, q))
-            C_X_L = self._from_body(self.mm(H, T), rep)
-            frame_force = self.mv(self.ops.swap(C_X_L), self.ops.asarray(wrench))
+            frame_force = Wrench(self.ops.asarray(wrench), math)
+            if rep != Representations.BODY_FIXED_REPRESENTATION:
+                T = frame.end_pose(self._joints, q)
+                C_X_L = self._representation_adjoint(base @ T, rep)
+                frame_force = C_X_L.apply_transpose(frame_force)
             total = total + frame.force_on_node(frame_force)
-        return total
+        return Wrench(total, math)
 
-    def _articulated_bodies(self, X, c, bias, tau_nodes, check_singular: bool):
+    def _articulated_bodies(
+        self, X: LevelTransforms, c, bias, tau_nodes, check_singular: bool
+    ):
         """ABA backward pass; returns the root articulated inertia and bias, and the pivots."""
-        levels = self._data.levels
-        inertia = self.ops.expand(self._inertia, tuple(X.shape[:-2]) + (6, 6))
+        levels, math = self._data.levels, self.math
+        inertia = self.ops.expand(self._inertia, tuple(bias.shape[:-1]) + (6, 6))
         IA = [inertia[..., level, :, :] for level in levels]
         pA = [bias[..., level, :] for level in levels]
         pivots = {}
@@ -637,45 +655,39 @@ class RBDAlgorithms:
             level = levels[d]
             mask = self._dof_mask[level]
             pivot = ABAPivot.from_level(
-                IA[d], pA[d], self._S[level], mask, tau_nodes[..., level], self.spatial
+                IA[d], pA[d], self._S[level], mask, tau_nodes[..., level], math
             )
             if check_singular and self.ops.any((pivot.D == 0) & (mask > 0)):
                 raise np.linalg.LinAlgError(
                     "Singular matrix: zero articulated-body inertia along a joint axis."
                 )
             Ia = pivot.articulated_inertia(IA[d])
-            pa = pivot.articulated_bias(pA[d], Ia, c[..., level, :], self.spatial)
-            Xd = X[..., level, :, :]
-            XTd = self.ops.swap(Xd)
-            IA[d - 1] = IA[d - 1] + self._sum_into_parents(
-                d, self.mm(XTd, self.mm(Ia, Xd)), 2
+            pa = pivot.articulated_bias(pA[d], Ia, c[..., level, :], math)
+            IA[d - 1] = IA[d - 1] + self._sum_into_parents(d, X.congruence(d, Ia), 2)
+            pA[d - 1] = pA[d - 1] + self._sum_into_parents(
+                d, X.apply_transpose(d, pa), 1
             )
-            pA[d - 1] = pA[d - 1] + self._sum_into_parents(d, self.mv(XTd, pa), 1)
             pivots[d] = pivot
         return IA[0][..., 0, :, :], pA[0][..., 0, :], pivots
 
-    def _joint_accelerations(self, X, c, base_acc, pivots: dict):
+    def _joint_accelerations(self, X: LevelTransforms, c, base_acc, pivots: dict):
         """ABA forward pass from the body-fixed base acceleration, (..., n)."""
         levels = self._data.levels
         qdd = [self.ops.zeros(tuple(base_acc.shape[:-1]) + (1,))]
 
         def step(d, parent):
             level, pivot = levels[d], pivots[d]
-            a = self.mv(X[..., level, :, :], parent) + c[..., level, :]
+            a = X.apply(d, parent) + c[..., level, :]
             qdd.append(pivot.joint_acceleration(a))
             return a + self._S[level] * qdd[-1][..., None]
 
         self._propagate(base_acc[..., None, :], 1, step)
         return self.ops.cat(qdd, -1)[..., self._node_of_dof]
 
-    def _base_acceleration(self, H, C_X_B, nu_b, acc_b, rep: Representations):
+    def _base_acceleration(self, base: SE3, C_X_B, nu_b, acc_b, rep: Representations):
         """Differentiate ``nu = C_X_B nu_b``: ``C_X_B acc_b + d/dt(C_X_B) nu_b``."""
         if rep == Representations.BODY_FIXED_REPRESENTATION:
             return acc_b
-        nu = self.mv(C_X_B, nu_b)
-        X_dot = (
-            self.spatial.adjoint_mixed_derivative(H, nu)
-            if rep == Representations.MIXED_REPRESENTATION
-            else self.spatial.adjoint_derivative(H, nu)
-        )
+        nu = Twist(self.mv(C_X_B, nu_b), self.math)
+        X_dot = self._representation_adjoint(base, rep).derivative(nu)
         return self.mv(C_X_B, acc_b) + self.mv(X_dot, nu_b)

@@ -95,6 +95,17 @@ def _reshape_any(x, shape: tuple[int, ...]):
     return np.asarray(x, dtype=np.float64).reshape(shape)
 
 
+def _lift(x):
+    """View raw CasADi matrices as tensors: 1x1 as scalars, columns as vectors."""
+    if isinstance(x, (cs.SX, cs.MX, cs.DM)):
+        rows, cols = x.shape
+        shape = () if rows == cols == 1 else (rows,) if cols == 1 else (rows, cols)
+        return CasadiTensor(x, shape)
+    if isinstance(x, (list, tuple)):
+        return type(x)(_lift(e) for e in x)
+    return x
+
+
 def _is_int(x) -> bool:
     return isinstance(x, (int, np.integer)) and not isinstance(x, (bool, np.bool_))
 
@@ -225,6 +236,7 @@ class CasadiTensor(NDArrayOperatorsMixin):
         return self._from_raw(_gather(self.data, grid), grid.shape)
 
     def __array_ufunc__(self, ufunc, method, *inputs, **kwargs):
+        inputs = _lift(inputs)
         if method != "__call__" or kwargs:
             return NotImplemented
         if ufunc is np.matmul:
@@ -244,6 +256,7 @@ class CasadiTensor(NDArrayOperatorsMixin):
         return self._from_raw(op(fa, fb), out_shape)
 
     def __array_function__(self, func, types, args, kwargs):
+        args = _lift(args)
         handler = _ARRAY_FUNCTIONS.get(func)
         if handler is None:
             return NotImplemented
