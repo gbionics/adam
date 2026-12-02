@@ -185,74 +185,95 @@ class RBDAlgorithms:
         joint_velocities,
         representation: Representations | None = None,
     ):
-        with self.ops.precision():
-            H, q, nu, qd = self._prepare(
-                base_transform, joint_positions, base_velocity, joint_velocities
-            )
-            rep = self._rep(representation)
-            base, math = self._pose(H), self.math
-            f = self._frame(frame)
-            path_poses = f.path_poses(self._joints, q)
-            B_H_L = f.pose(path_poses)
-            L_H_B = B_H_L.inverse()
-            B_v_C = Twist(self.mv(self._to_body(base, rep), nu), math)
-            v = L_H_B.adjoint().apply(B_v_C)
+        H, q, nu, qd = self._prepare(
+            base_transform, joint_positions, base_velocity, joint_velocities
+        )
+        rep = self._rep(representation)
+        base = self._pose(H)
+        f = self._frame(frame)
+        path_poses = f.path_poses(self._joints, q)
+        B_H_L = f.pose(path_poses)
+        B_v_C = Twist(self.mv(self._to_body(base, rep), nu), self.math)
+        J, J_dot, v = self._frame_jacobian_and_derivative(
+            f, path_poses, B_H_L, B_v_C, qd
+        )
+        if rep == Representations.BODY_FIXED_REPRESENTATION:
+            return self.ops.output(J_dot)
 
-            base_jacobian = B_H_L.adjoint().inverse().as_matrix()
-            base_jacobian_dot = L_H_B.adjoint().derivative(v)
-            batch_shape = tuple(H.shape[:-2])
-            joint_jacobians = [None] * self._data.num_dofs
-            joint_jacobian_dots = [None] * self._data.num_dofs
+        # d/dt (C_X_L J X) with C_X_L mapping the frame velocity to rep and X the base one
+        C_X_L = self._representation_adjoint(base @ B_H_L, rep)
+        C_X_L_dot = C_X_L.derivative(C_X_L.apply(v))
+        X, X_dot = self._base_velocity_map(base, B_v_C, rep, tuple(H.shape[:-2]))
+        C_X_L = C_X_L.as_matrix()
+        result = (
+            self.mm(C_X_L_dot, self.mm(J, X))
+            + self.mm(C_X_L, self.mm(J_dot, X))
+            + self.mm(C_X_L, self.mm(J, X_dot))
+        )
+        return self.ops.output(result)
 
-            for path_index, dof, S in f.actuated_path():
-                L_X_j = (L_H_B @ path_poses.take(path_index)).adjoint()
-                J_j = L_X_j.apply(Twist(S, math))
-                v = v + J_j * qd[..., dof, None]
-                J_dot_j = self.mv(L_X_j.derivative(v), S)
-                joint_jacobians[dof] = J_j.vector
-                joint_jacobian_dots[dof] = J_dot_j
+    def _frame_jacobian_and_derivative(
+        self, f: FrameChain, path_poses: SE3, B_H_L: SE3, B_v_C: Twist, qd
+    ):
+        """Body-fixed Jacobian of the frame, its derivative and the frame velocity.
 
-            zero_column = self.ops.zeros(batch_shape + (6,))
-            joint_jacobian = self._columns(joint_jacobians, zero_column, batch_shape)
-            joint_jacobian_dot = self._columns(
-                joint_jacobian_dots, zero_column, batch_shape
-            )
-            J = self.ops.cat([base_jacobian, joint_jacobian], -1)
-            J_dot = self.ops.cat([base_jacobian_dot, joint_jacobian_dot], -1)
-            if rep == Representations.BODY_FIXED_REPRESENTATION:
-                return self.ops.output(J_dot)
+        The base columns take the body-fixed base velocity ``B_v_C``.
+        """
+        math = self.math
+        L_H_B = B_H_L.inverse()
+        v = L_H_B.adjoint().apply(B_v_C)
+        base_jacobian = B_H_L.adjoint().inverse().as_matrix()
+        base_jacobian_dot = L_H_B.adjoint().derivative(v)
+        joint_jacobians = [None] * self._data.num_dofs
+        joint_jacobian_dots = [None] * self._data.num_dofs
+        for path_index, dof, S in f.actuated_path():
+            L_X_j = (L_H_B @ path_poses.take(path_index)).adjoint()
+            J_j = L_X_j.apply(Twist(S, math))
+            v = v + J_j * qd[..., dof, None]
+            joint_jacobians[dof] = J_j.vector
+            joint_jacobian_dots[dof] = self.mv(L_X_j.derivative(v), S)
 
-            I_X_L = self._representation_adjoint(base @ B_H_L, rep)
-            I_X_L_dot = I_X_L.derivative(I_X_L.apply(v))
-            n = self._data.num_dofs
-            zeros_6n = self.ops.zeros(batch_shape + (6, n))
-            zeros_n6 = self.ops.zeros(batch_shape + (n, 6))
-            identity = self.ops.expand(self._eye_dofs, batch_shape + (n, n))
-            base_to_body = self._representation_adjoint(base, rep).inverse()
-            X = self.ops.cat(
-                [
-                    self.ops.cat([base_to_body.as_matrix(), zeros_6n], -1),
-                    self.ops.cat([zeros_n6, identity], -1),
-                ],
-                -2,
-            )
-            B_X_I_dot = self._representation_adjoint(base.inverse(), rep).derivative(
-                -B_v_C
-            )
-            X_dot = self.ops.cat(
-                [
-                    self.ops.cat([B_X_I_dot, zeros_6n], -1),
-                    self.ops.zeros(batch_shape + (n, 6 + n)),
-                ],
-                -2,
-            )
-            I_X_L = I_X_L.as_matrix()
-            result = (
-                self.mm(I_X_L_dot, self.mm(J, X))
-                + self.mm(I_X_L, self.mm(J_dot, X))
-                + self.mm(I_X_L, self.mm(J, X_dot))
-            )
-            return self.ops.output(result)
+        batch_shape = tuple(base_jacobian.shape[:-2])
+        zero_column = self.ops.zeros(batch_shape + (6,))
+        J = self.ops.cat(
+            [base_jacobian, self._columns(joint_jacobians, zero_column, batch_shape)],
+            -1,
+        )
+        J_dot = self.ops.cat(
+            [
+                base_jacobian_dot,
+                self._columns(joint_jacobian_dots, zero_column, batch_shape),
+            ],
+            -1,
+        )
+        return J, J_dot, v
+
+    def _base_velocity_map(
+        self, base: SE3, B_v_C: Twist, rep: Representations, batch_shape
+    ):
+        """``X = diag(B_X_C, I)`` mapping generalized velocities in ``rep`` to body-fixed, and ``dX/dt``."""
+        n, ops = self._data.num_dofs, self.ops
+        zeros_6n = ops.zeros(batch_shape + (6, n))
+        identity = ops.expand(self._eye_dofs, batch_shape + (n, n))
+        base_to_body = self._representation_adjoint(base, rep).inverse().as_matrix()
+        X = ops.cat(
+            [
+                ops.cat([base_to_body, zeros_6n], -1),
+                ops.cat([ops.zeros(batch_shape + (n, 6)), identity], -1),
+            ],
+            -2,
+        )
+        base_to_body_dot = self._representation_adjoint(base.inverse(), rep).derivative(
+            -B_v_C
+        )
+        X_dot = ops.cat(
+            [
+                ops.cat([base_to_body_dot, zeros_6n], -1),
+                ops.zeros(batch_shape + (n, 6 + n)),
+            ],
+            -2,
+        )
+        return X, X_dot
 
     def CoM_position(self, base_transform, joint_positions):
         H, q = self._prepare(base_transform, joint_positions)

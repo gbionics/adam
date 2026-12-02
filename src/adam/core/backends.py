@@ -12,7 +12,6 @@ from __future__ import annotations
 
 import abc
 import sys
-from contextlib import nullcontext
 
 import numpy as np
 
@@ -89,9 +88,6 @@ class _Ops(abc.ABC):
             a if b == batch else self.expand(a, batch + tuple(a.shape[a.ndim - k :]))
             for a, b, k in zip(arrays, batches, core_dims)
         ]
-
-    def precision(self):
-        return nullcontext()
 
 
 class _NumpyProtocolOps(_Ops):

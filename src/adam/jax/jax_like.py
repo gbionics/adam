@@ -68,10 +68,6 @@ class JaxOps(_Ops):
     def any(self, x) -> bool:
         return bool(jnp.any(x))
 
-    def precision(self):
-        """Context ensuring full matmul precision on GPU/TPU."""
-        return jax.default_matmul_precision("highest")
-
 
 class SpatialMath(_SpatialMath):
     """JAX backend for :class:`~adam.core.spatial_math.SpatialMath`."""
