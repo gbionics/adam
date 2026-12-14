@@ -49,6 +49,8 @@ test = [
   "viser",
   "trimesh",
   "urdf-usd-converter",
+  # tinyobjloader 2.0.0+ dropped ObjReader, which urdf-usd-converter 0.4.0 needs.
+  "tinyobjloader==2.0.0rc13",
   "mujoco",
   "robot_descriptions",
   "pytest",
