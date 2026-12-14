@@ -288,6 +288,8 @@ class VectorizedTreeFK:
                     actuated_v[j_idx] = R0.T @ axis
 
         # The analytical derivative assumes the rotation matrices are orthogonal.
+        # URDF axes are often rounded (e.g. "-1 4.2e-8 2.5e-8"); the gradient error
+        # scales with the norm error, so a 1e-6 tolerance keeps such models eligible.
         self._supports_analytical_backward = True
         if rotational_axes:
             axis_norms = torch.linalg.vector_norm(
@@ -299,7 +301,7 @@ class VectorizedTreeFK:
                 axis_norms,
                 torch.ones_like(axis_norms),
                 rtol=0,
-                atol=4 * torch.finfo(axis_norms.dtype).eps,
+                atol=1e-6,
             )
 
         self._H_0 = H_0

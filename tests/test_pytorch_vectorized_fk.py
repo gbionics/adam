@@ -4,6 +4,7 @@
 import mujoco
 import pytest
 import torch
+from conftest import get_robot_model_path
 
 from adam.pytorch import KinDynComputations
 
@@ -144,13 +145,71 @@ def test_vectorized_link_poses_values_and_gradcheck(root_link, batch_shape):
     assert torch.autograd.gradcheck(_fn, (H_gc, q_gc), eps=1e-6, atol=1e-6, rtol=1e-5)
 
 
-def test_link_poses_uses_analytical_backward_when_requested():
-    kd = _one_joint_robot()
+_STICKBOT_JOINTS = [
+    "torso_pitch",
+    "l_shoulder_pitch",
+    "l_elbow",
+    "r_shoulder_pitch",
+    "r_elbow",
+    "l_hip_pitch",
+    "l_knee",
+    "r_hip_pitch",
+    "r_knee",
+]
+
+
+# StickBot branches at the root (legs) and torso (arms, head); the other
+# joints stay unactuated, so branching and unactuated paths are both covered.
+@pytest.mark.parametrize("root_link", [None, "l_ankle_2"])
+def test_link_poses_branching_tree_matches_reference(root_link):
+    kd = KinDynComputations(
+        get_robot_model_path("StickBot"),
+        _STICKBOT_JOINTS,
+        root_link=root_link,
+        device="cpu",
+        dtype=torch.float64,
+    )
+    torch.manual_seed(0)
+    H = torch.randn(3, 4, 4, dtype=torch.float64)
+    H[..., 3, :] = torch.tensor([0.0, 0.0, 0.0, 1.0], dtype=torch.float64)
+    q = torch.randn(3, kd.NDoF, dtype=torch.float64)
+
+    ref = {k: v.array for k, v in kd.rbdalgos.link_poses(H, q).items()}
+    poses = kd.link_poses(H, q)
+    assert tuple(poses.keys()) == tuple(ref.keys())
+    for name in ref:
+        torch.testing.assert_close(poses[name], ref[name], atol=1e-12, rtol=1e-12)
+
+    weights = torch.randn(len(ref), 4, 4, dtype=torch.float64)
+    H_g = H.clone().requires_grad_(True)
+    q_g = q.clone().requires_grad_(True)
+
+    def _grads(analytical_backward):
+        out = kd.link_poses(H_g, q_g, analytical_backward=analytical_backward)
+        if analytical_backward:
+            grad_fn = next(iter(out.values())).grad_fn.next_functions[0][0]
+            assert type(grad_fn).__name__ == "_VectorizedFKFunctionBackward"
+        stacked = torch.stack(list(out.values()), dim=-3)
+        return torch.autograd.grad((stacked * weights).sum(), (H_g, q_g))
+
+    for grad, ref_grad in zip(_grads(True), _grads(False)):
+        torch.testing.assert_close(grad, ref_grad, atol=1e-10, rtol=1e-10)
+
+
+# 1.000000001 mimics rounded URDF axes (norm off by ~1e-9) that must stay eligible.
+@pytest.mark.parametrize("axis", [1, 1.000000001])
+def test_link_poses_uses_analytical_backward_when_requested(axis):
+    kd = _one_joint_robot(axis=axis)
     H = torch.eye(4, dtype=torch.float64)
     q = torch.tensor([0.7], dtype=torch.float64, requires_grad=True)
     poses = kd.link_poses(H, q, analytical_backward=True)
     assert type(poses["tip"].grad_fn.next_functions[0][0]).__name__ == (
         "_VectorizedFKFunctionBackward"
+    )
+    ref = kd.rbdalgos.link_poses(H, q)["tip"].array[1, 0]
+    torch.testing.assert_close(
+        torch.autograd.grad(poses["tip"][1, 0], q)[0],
+        torch.autograd.grad(ref, q)[0],
     )
 
 

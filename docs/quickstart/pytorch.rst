@@ -101,6 +101,13 @@ Common Operations
     w_H_f = kinDyn.forward_kinematics('l_sole', w_H_b, joints)
     print(f"End-effector transform:\n{w_H_f}")
 
+Use ``kinDyn.link_poses(w_H_b, joints)`` to compute all link transforms at once.
+It uses native PyTorch autograd by default, including for higher derivatives
+and ``torch.func`` transforms. For first-order gradients only, pass
+``analytical_backward=True`` to opt in to the faster analytical backward pass.
+Autocast, ONNX export, and models with non-unit actuated rotational axes use
+the native PyTorch path even with the opt-in.
+
 **Center of Mass:**
 
 .. code-block:: python
