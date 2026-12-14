@@ -1,4 +1,5 @@
-# Copyright (C) Istituto Italiano di Tecnologia (IIT). All rights reserved.
+# SPDX-FileCopyrightText: Generative Bionics S.R.L.
+# SPDX-License-Identifier: LicenseRef-GenerativeBionics-AllRightsReserved
 
 import mujoco
 import pytest
