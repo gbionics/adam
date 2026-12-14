@@ -34,6 +34,75 @@ _MIXED_MJCF = """
 """
 
 
+def _one_joint_robot(axis=1, *, device="cpu", dtype=torch.float64):
+    urdf = f"""
+    <robot name="one_joint">
+      <link name="base"/>
+      <link name="tip">
+        <inertial>
+          <origin xyz="0 0 0"/>
+          <mass value="1"/>
+          <inertia ixx="1" ixy="0" ixz="0" iyy="1" iyz="0" izz="1"/>
+        </inertial>
+      </link>
+      <joint name="spin" type="continuous">
+        <parent link="base"/>
+        <child link="tip"/>
+        <axis xyz="0 0 {axis}"/>
+      </joint>
+    </robot>
+    """
+    return KinDynComputations(urdf, ["spin"], device=device, dtype=dtype)
+
+
+@pytest.mark.parametrize("device", ["cpu", "cuda"])
+@pytest.mark.parametrize("analytical_backward", [False, True])
+def test_link_poses_autocast_backward(device, analytical_backward):
+    if device == "cuda" and not torch.cuda.is_available():
+        pytest.skip("CUDA is unavailable")
+    kd = _one_joint_robot(device=device, dtype=torch.float32)
+    H = torch.eye(4, device=device, requires_grad=True)
+    q = torch.tensor([0.7], device=device, requires_grad=True)
+    amp_dtype = torch.bfloat16 if device == "cpu" else torch.float16
+    with torch.autocast(device, dtype=amp_dtype):
+        value = kd.link_poses(H, q, analytical_backward=analytical_backward)["tip"][
+            0, 0
+        ]
+        ref = kd.rbdalgos.link_poses(H, q)["tip"].array[0, 0]
+
+    gradients = torch.autograd.grad(value, (H, q))
+    expected = torch.autograd.grad(ref, (H, q))
+    for grad, ref_grad in zip(gradients, expected):
+        torch.testing.assert_close(grad, ref_grad)
+
+
+def test_link_poses_supports_higher_derivatives_and_jacrev():
+    kd = _one_joint_robot()
+    H = torch.eye(4, dtype=torch.float64)
+    q = torch.tensor([0.7], dtype=torch.float64, requires_grad=True)
+
+    def pose_element(joints):
+        return kd.link_poses(H, joints)["tip"][0, 0]
+
+    derivative = torch.autograd.grad(pose_element(q), q, create_graph=True)[0]
+    second_derivative = torch.autograd.grad(derivative.sum(), q)[0]
+    torch.testing.assert_close(second_derivative, -q.cos())
+    torch.testing.assert_close(torch.func.jacrev(pose_element)(q), -q.sin())
+
+
+@pytest.mark.parametrize("analytical_backward", [False, True])
+def test_link_poses_non_unit_axis_gradient(analytical_backward):
+    kd = _one_joint_robot(axis=2)
+    H = torch.eye(4, dtype=torch.float64)
+    q = torch.tensor([0.7], dtype=torch.float64, requires_grad=True)
+    value = kd.link_poses(H, q, analytical_backward=analytical_backward)["tip"][1, 0]
+    ref = kd.rbdalgos.link_poses(H, q)["tip"].array[1, 0]
+    torch.testing.assert_close(value, ref)
+    torch.testing.assert_close(
+        torch.autograd.grad(value, q)[0], torch.autograd.grad(ref, q)[0]
+    )
+
+
 @pytest.mark.parametrize("root_link", [None, "b2", "b4"])
 @pytest.mark.parametrize("batch_shape", [(), (4,), (2, 3)])
 def test_vectorized_link_poses_values_and_gradcheck(root_link, batch_shape):
@@ -69,10 +138,20 @@ def test_vectorized_link_poses_values_and_gradcheck(root_link, batch_shape):
     q_gc = q.clone().requires_grad_(True)
 
     def _fn(H_in, q_in):
-        out = kd.link_poses(H_in, q_in)
+        out = kd.link_poses(H_in, q_in, analytical_backward=True)
         return torch.stack(list(out.values()), dim=-3)
 
     assert torch.autograd.gradcheck(_fn, (H_gc, q_gc), eps=1e-6, atol=1e-6, rtol=1e-5)
+
+
+def test_link_poses_uses_analytical_backward_when_requested():
+    kd = _one_joint_robot()
+    H = torch.eye(4, dtype=torch.float64)
+    q = torch.tensor([0.7], dtype=torch.float64, requires_grad=True)
+    poses = kd.link_poses(H, q, analytical_backward=True)
+    assert type(poses["tip"].grad_fn.next_functions[0][0]).__name__ == (
+        "_VectorizedFKFunctionBackward"
+    )
 
 
 def test_vectorized_link_poses_set_root_link_and_zero_dof():

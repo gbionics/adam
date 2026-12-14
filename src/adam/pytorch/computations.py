@@ -1,5 +1,5 @@
-# SPDX-FileCopyrightText: Generative Bionics S.R.L.
-# SPDX-License-Identifier: LicenseRef-GenerativeBionics-AllRightsReserved
+# Copyright (C) Istituto Italiano di Tecnologia (IIT). All rights reserved.
+
 
 import numpy as np
 import torch
@@ -134,18 +134,27 @@ class KinDynComputations(KinDynFactoryMixin):
         ).array
 
     def link_poses(
-        self, base_transform: torch.Tensor, joint_positions: torch.Tensor
+        self,
+        base_transform: torch.Tensor,
+        joint_positions: torch.Tensor,
+        *,
+        analytical_backward: bool = False,
     ) -> dict[str, torch.Tensor]:
         """Return root-to-link transforms for the whole model.
 
         Args:
             base_transform (torch.Tensor): Homogenous transform from base to world
             joint_positions (torch.Tensor): The joints position
+            analytical_backward (bool): Opt in to the first-order-only analytical backward.
+                Native autograd is used by default and when autocast is active or
+                an actuated rotational joint has a non-unit axis.
 
         Returns:
             dict[str, torch.Tensor]: Link poses as homogenous transformation matrices
         """
-        return self._vectorized_fk.link_poses(base_transform, joint_positions)
+        return self._vectorized_fk.link_poses(
+            base_transform, joint_positions, analytical_backward=analytical_backward
+        )
 
     def jacobian(
         self,

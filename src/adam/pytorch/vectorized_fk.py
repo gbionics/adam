@@ -1,4 +1,5 @@
-# Copyright (C) Istituto Italiano di Tecnologia (IIT). All rights reserved.
+# SPDX-FileCopyrightText: Generative Bionics S.R.L.
+# SPDX-License-Identifier: LicenseRef-GenerativeBionics-AllRightsReserved
 
 from __future__ import annotations
 
@@ -183,6 +184,7 @@ class VectorizedTreeFK:
         # Active (actuated) non-root indices -> joint index in q.
         q_gather_src: list[int] = []
         q_gather_dst: list[int] = []
+        rotational_axes: list[torch.Tensor] = []
         has_revolute = False
         has_prismatic = False
 
@@ -242,6 +244,7 @@ class VectorizedTreeFK:
                 .reshape(3)
             )
             if jtype in ("revolute", "continuous"):
+                rotational_axes.append(axis)
                 has_revolute = True
                 K = _skew(axis)
                 K2 = K @ K
@@ -283,6 +286,21 @@ class VectorizedTreeFK:
                     # Matches SpatialMath.H_prismatic_joint: p = xyz + q * axis.
                     H_l[k, :3, 3] = axis
                     actuated_v[j_idx] = R0.T @ axis
+
+        # The analytical derivative assumes the rotation matrices are orthogonal.
+        self._supports_analytical_backward = True
+        if rotational_axes:
+            axis_norms = torch.linalg.vector_norm(
+                torch.stack(rotational_axes),
+                dim=-1,
+                dtype=torch.promote_types(self._dtype, torch.float32),
+            )
+            self._supports_analytical_backward = torch.allclose(
+                axis_norms,
+                torch.ones_like(axis_norms),
+                rtol=0,
+                atol=4 * torch.finfo(axis_norms.dtype).eps,
+            )
 
         self._H_0 = H_0
         self._H_s = H_s
@@ -358,6 +376,8 @@ class VectorizedTreeFK:
         self,
         base_transform: torch.Tensor,
         joint_positions: torch.Tensor,
+        *,
+        analytical_backward: bool = False,
     ) -> torch.Tensor:
         """Return world poses ``(*batch, N, 4, 4)`` ordered by slot."""
         if not isinstance(base_transform, torch.Tensor):
@@ -397,8 +417,11 @@ class VectorizedTreeFK:
             joint_positions = joint_positions.expand(batch_shape + (self.n_dof,))
 
         use_analytical_bwd = (
-            torch.is_grad_enabled()
+            analytical_backward
+            and self._supports_analytical_backward
+            and torch.is_grad_enabled()
             and not torch.onnx.is_in_onnx_export()
+            and not torch.is_autocast_enabled(self._device.type)
             and (base_transform.requires_grad or joint_positions.requires_grad)
         )
         if use_analytical_bwd:
@@ -411,9 +434,13 @@ class VectorizedTreeFK:
         self,
         base_transform: torch.Tensor,
         joint_positions: torch.Tensor,
+        *,
+        analytical_backward: bool = False,
     ) -> dict[str, torch.Tensor]:
         """Return ``{link_name: (*batch, 4, 4)}`` in ``model.tree`` order."""
-        world_H = self.link_poses_tensor(base_transform, joint_positions)
+        world_H = self.link_poses_tensor(
+            base_transform, joint_positions, analytical_backward=analytical_backward
+        )
         views = world_H.unbind(dim=-3)
         return {
             name: views[slot]
