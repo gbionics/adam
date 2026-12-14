@@ -47,9 +47,7 @@ class _VectorizedFKFunction(torch.autograd.Function):
 
         grad_base = None
         if ctx.needs_input_grad[1]:
-            grad_base = torch.matmul(
-                grad_world_H, rel_H.transpose(-1, -2)
-            ).sum(dim=-3)
+            grad_base = torch.matmul(grad_world_H, rel_H.transpose(-1, -2)).sum(dim=-3)
 
         grad_q = None
         if ctx.needs_input_grad[2]:
@@ -88,9 +86,9 @@ class _VectorizedFKFunction(torch.autograd.Function):
                 w_root = torch.matmul(act_R, fk._actuated_w.unsqueeze(-1)).squeeze(-1)
                 grad_q = torch.sum(w_root * sum_torque, dim=-1)
                 if fk._has_linear_twist:
-                    v_root = torch.matmul(
-                        act_R, fk._actuated_v.unsqueeze(-1)
-                    ).squeeze(-1)
+                    v_root = torch.matmul(act_R, fk._actuated_v.unsqueeze(-1)).squeeze(
+                        -1
+                    )
                     grad_q = grad_q + torch.sum(v_root * sum_force, dim=-1)
 
         return None, grad_base, grad_q
@@ -157,10 +155,14 @@ class VectorizedTreeFK:
         self._slot_names = tuple(nodes[i].name for i in slot_to_orig)
 
         # Depth >= 2 propagation metadata: (loc_start, loc_end, parent_slots).
-        self._level1_count = level_ranges[0][1] - level_ranges[0][0] if level_ranges else 0
+        self._level1_count = (
+            level_ranges[0][1] - level_ranges[0][0] if level_ranges else 0
+        )
         self._levels: list[tuple[int, int, torch.Tensor]] = []
         for start, end in level_ranges[1:]:
-            p_slots = [orig_to_slot[parent_orig[slot_to_orig[s]]] for s in range(start, end)]
+            p_slots = [
+                orig_to_slot[parent_orig[slot_to_orig[s]]] for s in range(start, end)
+            ]
             self._levels.append(
                 (
                     start - 1,
@@ -185,8 +187,12 @@ class VectorizedTreeFK:
         has_prismatic = False
 
         actuated_slots = [0] * self.n_dof
-        actuated_v = torch.zeros((self.n_dof, 3), dtype=self._dtype, device=self._device)
-        actuated_w = torch.zeros((self.n_dof, 3), dtype=self._dtype, device=self._device)
+        actuated_v = torch.zeros(
+            (self.n_dof, 3), dtype=self._dtype, device=self._device
+        )
+        actuated_w = torch.zeros(
+            (self.n_dof, 3), dtype=self._dtype, device=self._device
+        )
         has_linear_twist = False
 
         for slot in range(1, self._node_count):
@@ -358,14 +364,19 @@ class VectorizedTreeFK:
             base_transform = torch.as_tensor(
                 base_transform, dtype=self._dtype, device=self._device
             )
-        elif base_transform.device != self._device or base_transform.dtype != self._dtype:
+        elif (
+            base_transform.device != self._device or base_transform.dtype != self._dtype
+        ):
             base_transform = base_transform.to(device=self._device, dtype=self._dtype)
 
         if not isinstance(joint_positions, torch.Tensor):
             joint_positions = torch.as_tensor(
                 joint_positions, dtype=self._dtype, device=self._device
             )
-        elif joint_positions.device != self._device or joint_positions.dtype != self._dtype:
+        elif (
+            joint_positions.device != self._device
+            or joint_positions.dtype != self._dtype
+        ):
             joint_positions = joint_positions.to(device=self._device, dtype=self._dtype)
 
         # Support optional trailing singleton dimension (..., NDoF, 1).
