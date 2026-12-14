@@ -9,6 +9,7 @@ from adam.core.rbd_algorithms import RBDAlgorithms
 from adam.model import Model, build_model_factory
 from adam.model.kindyn_mixin import KinDynFactoryMixin
 from adam.pytorch.torch_like import SpatialMath
+from adam.pytorch.vectorized_fk import VectorizedTreeFK
 from adam.core.array_api_math import spec_from_reference
 
 
@@ -46,6 +47,11 @@ class KinDynComputations(KinDynFactoryMixin):
         self.rbdalgos = RBDAlgorithms(model=model, math=math)
         self._factory = factory
         self._joints_name_list = model.actuated_joints
+        self._device = torch.device(device)
+        self._dtype = dtype
+        self._vectorized_fk = VectorizedTreeFK(
+            model=model, device=self._device, dtype=self._dtype
+        )
         self.NDoF = model.NDoF
         self.g = gravity.to(dtype=dtype, device=device)
 
@@ -71,6 +77,9 @@ class KinDynComputations(KinDynFactoryMixin):
             root_link=root_link,
         )
         self.rbdalgos.set_root_link(model)
+        self._vectorized_fk = VectorizedTreeFK(
+            model=model, device=self._device, dtype=self._dtype
+        )
         self.NDoF = model.NDoF
 
     def mass_matrix(
@@ -136,13 +145,7 @@ class KinDynComputations(KinDynFactoryMixin):
         Returns:
             dict[str, torch.Tensor]: Link poses as homogenous transformation matrices
         """
-        return {
-            name: transform.array
-            for name, transform in self.rbdalgos.link_poses(
-                base_transform,
-                joint_positions,
-            ).items()
-        }
+        return self._vectorized_fk.link_poses(base_transform, joint_positions)
 
     def jacobian(
         self,
