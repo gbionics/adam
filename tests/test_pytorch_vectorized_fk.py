@@ -77,6 +77,31 @@ def test_link_poses_autocast_backward(device, analytical_backward):
         torch.testing.assert_close(grad, ref_grad)
 
 
+def test_link_poses_root_is_not_rounded_by_autocast():
+    kd = _one_joint_robot(dtype=torch.float32)
+    H = torch.eye(4)
+    H[0, 3] = 1.001
+    q = torch.tensor([0.7])
+    with torch.autocast("cpu", dtype=torch.bfloat16):
+        root = kd.link_poses(H, q)["base"]
+    assert root.dtype == torch.float32
+    torch.testing.assert_close(root, H, atol=0, rtol=0)
+
+
+@pytest.mark.parametrize("analytical_backward", [False, True])
+def test_link_poses_allows_inplace_edit_of_returned_pose(analytical_backward):
+    kd = _one_joint_robot()
+    H = torch.eye(4, dtype=torch.float64)
+    q = torch.tensor([0.7], dtype=torch.float64, requires_grad=True)
+    tip = kd.link_poses(H, q, analytical_backward=analytical_backward)["tip"]
+    tip.add_(1.0)
+    ref = kd.rbdalgos.link_poses(H, q)["tip"].array
+    torch.testing.assert_close(
+        torch.autograd.grad(tip.square().sum(), q)[0],
+        torch.autograd.grad((ref + 1.0).square().sum(), q)[0],
+    )
+
+
 def test_link_poses_supports_higher_derivatives_and_jacrev():
     kd = _one_joint_robot()
     H = torch.eye(4, dtype=torch.float64)
@@ -187,7 +212,7 @@ def test_link_poses_branching_tree_matches_reference(root_link):
     def _grads(analytical_backward):
         out = kd.link_poses(H_g, q_g, analytical_backward=analytical_backward)
         if analytical_backward:
-            grad_fn = next(iter(out.values())).grad_fn.next_functions[0][0]
+            grad_fn = list(out.values())[-1].grad_fn.next_functions[0][0]
             assert type(grad_fn).__name__ == "_VectorizedFKFunctionBackward"
         stacked = torch.stack(list(out.values()), dim=-3)
         return torch.autograd.grad((stacked * weights).sum(), (H_g, q_g))

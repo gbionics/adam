@@ -443,8 +443,11 @@ class VectorizedTreeFK:
         world_H = self.link_poses_tensor(
             base_transform, joint_positions, analytical_backward=analytical_backward
         )
-        views = world_H.unbind(dim=-3)
+        # Return the supplied base as the root (as RBDAlgorithms does) so autocast
+        # cannot round it, and use select() rather than unbind(): unbind views
+        # cannot be modified in place under autograd.
+        root = torch.as_tensor(base_transform, dtype=self._dtype, device=self._device)
         return {
-            name: views[slot]
+            name: root if slot == 0 else world_H.select(-3, slot)
             for name, slot in zip(self._orig_node_names, self._orig_to_slot)
         }
