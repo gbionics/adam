@@ -54,7 +54,8 @@ class KinDynParametricBase(Generic[ArrayT]):
 
     def _at(self, length_multiplier: Any, densities: Any) -> KinDynBase[ArrayT]:
         """Kinematics and dynamics of the robot with the given parameters."""
-        factory = self._factory.with_parameters(length_multiplier, densities)
+        with self._factory.math.preserve_dtype():
+            factory = self._factory.with_parameters(length_multiplier, densities)
         kindyn = KinDynBase(factory, self.joints_name_list, gravity=self.g)
         kindyn.set_frame_velocity_representation(self.representation)
         return kindyn
