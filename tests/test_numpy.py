@@ -334,3 +334,32 @@ def test_rotated_prismatic_joint_matches_idyntree():
     q_batch = np.array([[0.45], [-0.2]])
     fk_batch = kd.forward_kinematics("slider", H_batch, q_batch)
     np.testing.assert_allclose(fk_batch[0], fk, atol=1e-12)
+
+
+@pytest.mark.parametrize("joint_type", ["revolute", "prismatic"])
+@pytest.mark.parametrize(
+    "axis_tag, unit_axis",
+    [
+        ('<axis xyz="1 1 0"/>', np.array([1.0, 1.0, 0.0]) / np.sqrt(2.0)),
+        ("", np.array([1.0, 0.0, 0.0])),
+    ],
+    ids=["not_unit", "missing"],
+)
+def test_joint_axis_is_normalized(tmp_path, joint_type, axis_tag, unit_axis):
+    link = """<link name="{}"><inertial><mass value="1"/>
+        <inertia ixx="1" iyy="1" izz="1" ixy="0" ixz="0" iyz="0"/></inertial></link>"""
+    urdf = tmp_path / "robot.urdf"
+    urdf.write_text(f"""<robot name="robot">{link.format("base")}{link.format("tip")}
+        <joint name="joint" type="{joint_type}">
+          <parent link="base"/><child link="tip"/>{axis_tag}
+          <limit lower="-1" upper="1" effort="1" velocity="1"/>
+        </joint></robot>""")
+    q = 0.7
+    expected = np.eye(4)
+    if joint_type == "revolute":
+        expected[:3, :3] = Rotation.from_rotvec(q * unit_axis).as_matrix()
+    else:
+        expected[:3, 3] = q * unit_axis
+    kin_dyn = KinDynComputations(str(urdf), ["joint"])
+    H = kin_dyn.forward_kinematics("tip", np.eye(4), np.array([q]))
+    np.testing.assert_allclose(H, expected, atol=1e-12)

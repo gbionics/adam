@@ -1,5 +1,9 @@
+from __future__ import annotations
+
 import math as pymath
 
+import numpy as np
+import numpy.typing as npt
 import urdf_parser_py.urdf
 
 from adam.core.spatial_math import SpatialMath
@@ -20,12 +24,12 @@ class StdJoint(Joint):
         self.parent = joint.parent
         self.child = joint.child
         self.type = joint.joint_type
-        self.axis = None if joint.axis is None else math.asarray(joint.axis)
+        self.axis = None if self.type == "fixed" else _unit_axis(joint, math)
         self.origin = origin or _pose(joint.origin, math)
         self.limit = _limits(joint)
         self.idx = None
 
-        if self.type == "fixed" or self.axis is None:
+        if self.axis is None:
             linear, angular = math.zeros3, math.zeros3
         elif self.type == "prismatic":
             linear, angular = self.axis, math.zeros3
@@ -35,6 +39,11 @@ class StdJoint(Joint):
             math.H_from_Pos_RPY(self.origin.xyz, self.origin.rpy),
             math.concatenate([linear, angular]),
         )
+
+
+def _unit_axis(joint: urdf_parser_py.urdf.Joint, math: SpatialMath) -> npt.ArrayLike:
+    axis = np.array((1.0, 0.0, 0.0) if joint.axis is None else joint.axis, dtype=float)
+    return math.asarray(axis / np.linalg.norm(axis))
 
 
 def _pose(origin: urdf_parser_py.urdf.Pose | None, math: SpatialMath) -> Pose:
