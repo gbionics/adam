@@ -26,10 +26,11 @@ keywords = [
   "motion-planning",
 ]
 dependencies = [
-  "numpy>=1.20",
-  "scipy",
+  "numpy>=2.0",
+  "scipy>=1.14",
   "casadi>=3.8.2",
   "prettytable",
+  "trimesh",
   "urdfdom-py",
 ]
 
@@ -38,15 +39,14 @@ jax = ["jax", "jaxlib"]
 casadi = ["casadi>=3.8.2", "liecasadi"]
 pytorch = ["torch"]
 mujoco = ["mujoco"]
-usd = ["usd-core", "trimesh"]
-visualization = ["viser", "trimesh"]
+usd = ["usd-core"]
+visualization = ["viser"]
 test = [
   "jax",
   "jaxlib",
   "casadi>=3.8.2",
   "torch",
   "viser",
-  "trimesh",
   "urdf-usd-converter",
   "mujoco",
   "robot_descriptions",
@@ -58,7 +58,7 @@ test = [
   "liecasadi",
 ]
 conversion = ["idyntree"]
-all = ["jax", "jaxlib", "casadi>=3.8.2", "torch", "viser", "trimesh"]
+all = ["jax", "jaxlib", "casadi>=3.8.2", "torch", "viser"]
 
 [project.urls]
 "Documentation" = "https://adam-robotics.readthedocs.io/en/latest/"

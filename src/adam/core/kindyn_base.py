@@ -6,43 +6,87 @@ from typing import Any, Final, Generic, TypeVar
 
 from adam.core.constants import Representations
 from adam.core.rbd_algorithms import RBDAlgorithms
-from adam.core.spatial_math import SpatialMath
-from adam.model import Model, build_model_factory
-from adam.model.kindyn_mixin import KinDynFactoryMixin
+from adam.model import Model, ModelFactory
 
-DEFAULT_GRAVITY: Final[tuple[float, ...]] = (0.0, 0.0, -9.80665, 0.0, 0.0, 0.0)
+DEFAULT_GRAVITY: Final = (0.0, 0.0, -9.80665, 0.0, 0.0, 0.0)
 
 OutT = TypeVar("OutT")
 
 
-class KinDynBase(KinDynFactoryMixin, Generic[OutT]):
-    """Shared base class for floating-base kinematics and dynamics computations."""
+class KinDynBase(Generic[OutT]):
+    """Floating-base kinematics and dynamics, shared by all backends."""
 
     def __init__(
         self,
-        urdfstring: Any,
-        math: SpatialMath[Any],
+        factory: ModelFactory,
         joints_name_list: list[str] | None = None,
         root_link: str | None = None,
-        gravity: Any = None,
+        gravity: Any = DEFAULT_GRAVITY,
     ) -> None:
-        factory = build_model_factory(description=urdfstring, math=math)
-        model = Model.build(
-            factory=factory,
-            joints_name_list=joints_name_list,
-            root_link=root_link,
-        )
-        self.rbdalgos: RBDAlgorithms[Any] = RBDAlgorithms(model=model, math=math)
         self._factory = factory
-        self._joints_name_list = model.actuated_joints
-        self.NDoF = model.NDoF
-        self._math = math
-        self.g = math.ops.as_vector(DEFAULT_GRAVITY if gravity is None else gravity)
-        self._zero_gravity = math.zeros(6)
-        self._zero_base_vel = math.zeros(6)
-        self._zero_joint_vel = math.zeros(self.NDoF)
+        self._math = factory.math
+        model = Model.build(factory, joints_name_list, root_link)
+        self.rbdalgos = RBDAlgorithms(model=model, math=self._math)
+        self.g = self._math.as_vector(gravity)
 
-    def _unwrap(self, value: Any) -> OutT:
+    @classmethod
+    def from_urdf(cls, urdfstring: Any, *args, **kwargs):
+        """Instantiate from the path or the content of a URDF."""
+        return cls(urdfstring, *args, **kwargs)
+
+    @classmethod
+    def from_mujoco_model(
+        cls, mujoco_model: Any, use_mujoco_actuators: bool = False, *args, **kwargs
+    ):
+        """Instantiate from a MuJoCo model.
+
+        Args:
+            mujoco_model (MjModel): MuJoCo model instance.
+            use_mujoco_actuators (bool): If True, ``joints_name_list`` defaults to the names
+                of the actuators of the model instead of all its joints.
+        """
+        if use_mujoco_actuators:
+            actuators = [mujoco_model.actuator(i).name for i in range(mujoco_model.nu)]
+            kwargs.setdefault("joints_name_list", actuators)
+        return cls(mujoco_model, *args, **kwargs)
+
+    @classmethod
+    def from_usd(
+        cls, usd_path: Any, robot_prim_path: str | None = None, *args, **kwargs
+    ):
+        """Instantiate from an OpenUSD file.
+
+        Args:
+            usd_path: Path of a .usd/.usda/.usdc/.usdz file.
+            robot_prim_path (str | None): Articulation root of the robot. Needed only if the
+                stage contains more than one.
+        """
+        description = {"usd_path": usd_path, "robot_prim_path": robot_prim_path}
+        return cls(description, *args, **kwargs)
+
+    @classmethod
+    def from_usd_stage(
+        cls, usd_stage: Any, robot_prim_path: str | None = None, *args, **kwargs
+    ):
+        """Instantiate from an in-memory ``pxr.Usd.Stage``. See :meth:`from_usd`."""
+        description = {"usd_stage": usd_stage, "robot_prim_path": robot_prim_path}
+        return cls(description, *args, **kwargs)
+
+    @property
+    def model(self) -> Model:
+        """Robot model."""
+        return self.rbdalgos.model
+
+    @property
+    def NDoF(self) -> int:
+        """Number of actuated joints."""
+        return self.model.NDoF
+
+    def _to_native(self, value: Any) -> OutT:
+        """Convert a result to the native type of the backend.
+
+        The identity, except for CasADi, which computes on ``cs.ArrayInterface``.
+        """
         return value
 
     def set_frame_velocity_representation(
@@ -61,14 +105,9 @@ class KinDynBase(KinDynFactoryMixin, Generic[OutT]):
         Args:
             root_link (str): Name of the link to use as the new floating base.
         """
-        model = Model.build(
-            factory=self._factory,
-            joints_name_list=self._joints_name_list,
-            root_link=root_link,
+        self.rbdalgos.model = Model.build(
+            self._factory, self.model.actuated_joints, root_link
         )
-        self.rbdalgos.set_root_link(model)
-        self.NDoF = model.NDoF
-        self._zero_joint_vel = self._math.zeros(self.NDoF)
 
     def mass_matrix(self, base_transform: Any, joint_positions: Any) -> OutT:
         """Returns the Mass Matrix computed with CRBA.
@@ -80,7 +119,9 @@ class KinDynBase(KinDynFactoryMixin, Generic[OutT]):
         Returns:
             Mass matrix of shape ``(..., 6 + NDoF, 6 + NDoF)``.
         """
-        return self._unwrap(self.rbdalgos.mass_matrix(base_transform, joint_positions))
+        return self._to_native(
+            self.rbdalgos.mass_matrix(base_transform, joint_positions)
+        )
 
     def centroidal_momentum_matrix(
         self, base_transform: Any, joint_positions: Any
@@ -94,7 +135,7 @@ class KinDynBase(KinDynFactoryMixin, Generic[OutT]):
         Returns:
             Centroidal momentum matrix of shape ``(..., 6, 6 + NDoF)``.
         """
-        return self._unwrap(
+        return self._to_native(
             self.rbdalgos.centroidal_momentum_matrix(base_transform, joint_positions)
         )
 
@@ -111,7 +152,7 @@ class KinDynBase(KinDynFactoryMixin, Generic[OutT]):
         Returns:
             Homogeneous transform from ``frame`` to world frame of shape ``(..., 4, 4)``.
         """
-        return self._unwrap(
+        return self._to_native(
             self.rbdalgos.forward_kinematics(frame, base_transform, joint_positions)
         )
 
@@ -126,7 +167,7 @@ class KinDynBase(KinDynFactoryMixin, Generic[OutT]):
             dict[str, Any]: Homogeneous transforms keyed by link name.
         """
         return {
-            name: self._unwrap(transform)
+            name: self._to_native(transform)
             for name, transform in self.rbdalgos.link_poses(
                 base_transform, joint_positions
             ).items()
@@ -143,7 +184,7 @@ class KinDynBase(KinDynFactoryMixin, Generic[OutT]):
         Returns:
             Jacobian matrix of shape ``(..., 6, 6 + NDoF)``.
         """
-        return self._unwrap(
+        return self._to_native(
             self.rbdalgos.jacobian(frame, base_transform, joint_positions)
         )
 
@@ -157,7 +198,7 @@ class KinDynBase(KinDynFactoryMixin, Generic[OutT]):
         Returns:
             Relative Jacobian matrix of shape ``(..., 6, NDoF)``.
         """
-        return self._unwrap(self.rbdalgos.relative_jacobian(frame, joint_positions))
+        return self._to_native(self.rbdalgos.relative_jacobian(frame, joint_positions))
 
     def jacobian_dot(
         self,
@@ -179,7 +220,7 @@ class KinDynBase(KinDynFactoryMixin, Generic[OutT]):
         Returns:
             Time derivative of the Jacobian of shape ``(..., 6, 6 + NDoF)``.
         """
-        return self._unwrap(
+        return self._to_native(
             self.rbdalgos.jacobian_dot(
                 frame, base_transform, joint_positions, base_velocity, joint_velocities
             )
@@ -195,7 +236,9 @@ class KinDynBase(KinDynFactoryMixin, Generic[OutT]):
         Returns:
             3D Center of Mass position vector of shape ``(..., 3)``.
         """
-        return self._unwrap(self.rbdalgos.CoM_position(base_transform, joint_positions))
+        return self._to_native(
+            self.rbdalgos.CoM_position(base_transform, joint_positions)
+        )
 
     def CoM_jacobian(self, base_transform: Any, joint_positions: Any) -> OutT:
         """Returns the Center of Mass Jacobian.
@@ -207,7 +250,9 @@ class KinDynBase(KinDynFactoryMixin, Generic[OutT]):
         Returns:
             CoM Jacobian matrix of shape ``(..., 3, 6 + NDoF)``.
         """
-        return self._unwrap(self.rbdalgos.CoM_jacobian(base_transform, joint_positions))
+        return self._to_native(
+            self.rbdalgos.CoM_jacobian(base_transform, joint_positions)
+        )
 
     def bias_force(
         self,
@@ -227,7 +272,7 @@ class KinDynBase(KinDynFactoryMixin, Generic[OutT]):
         Returns:
             Generalized bias force vector of shape ``(..., 6 + NDoF)``.
         """
-        return self._unwrap(
+        return self._to_native(
             self.rbdalgos.rnea(
                 base_transform,
                 joint_positions,
@@ -255,13 +300,13 @@ class KinDynBase(KinDynFactoryMixin, Generic[OutT]):
         Returns:
             Generalized Coriolis force vector of shape ``(..., 6 + NDoF)``.
         """
-        return self._unwrap(
+        return self._to_native(
             self.rbdalgos.rnea(
                 base_transform,
                 joint_positions,
                 base_velocity,
                 joint_velocities,
-                self._zero_gravity,
+                self._math.zeros(6),
             )
         )
 
@@ -275,12 +320,12 @@ class KinDynBase(KinDynFactoryMixin, Generic[OutT]):
         Returns:
             Generalized gravity force vector of shape ``(..., 6 + NDoF)``.
         """
-        return self._unwrap(
+        return self._to_native(
             self.rbdalgos.rnea(
                 base_transform,
                 joint_positions,
-                self._zero_base_vel,
-                self._zero_joint_vel,
+                self._math.zeros(6),
+                self._math.zeros(self.NDoF),
                 self.g,
             )
         )
@@ -308,7 +353,7 @@ class KinDynBase(KinDynFactoryMixin, Generic[OutT]):
         Returns:
             Generalized accelerations ``(base_acc, joint_qdd)`` of shape ``(..., 6 + NDoF)``.
         """
-        return self._unwrap(
+        return self._to_native(
             self.rbdalgos.aba(
                 base_transform,
                 joint_positions,
@@ -326,4 +371,4 @@ class KinDynBase(KinDynFactoryMixin, Generic[OutT]):
         Returns:
             Scalar total mass of the robot.
         """
-        return self._unwrap(self.rbdalgos.get_total_mass())
+        return self._to_native(self.rbdalgos.get_total_mass())

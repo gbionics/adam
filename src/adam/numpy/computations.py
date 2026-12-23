@@ -7,8 +7,9 @@ from typing import Any
 import numpy as np
 import numpy.typing as npt
 
-from adam.core.kindyn_base import KinDynBase
+from adam.core.kindyn_base import DEFAULT_GRAVITY, KinDynBase
 from adam.numpy.numpy_like import SpatialMath
+from adam.model import build_model_factory
 
 
 class KinDynComputations(KinDynBase[np.ndarray]):
@@ -20,21 +21,17 @@ class KinDynComputations(KinDynBase[np.ndarray]):
         joints_name_list: list[str] | None = None,
         dtype: npt.DTypeLike = np.float64,
         root_link: str | None = None,
-        gravity: Any = None,
+        gravity: Any = DEFAULT_GRAVITY,
     ) -> None:
-        """Initialize NumPy kinematics and dynamics computations.
-
+        """
         Args:
             urdfstring (Any): Path/string of a URDF, a MuJoCo MjModel, or a USD description.
-            joints_name_list (list[str] | None, optional): List of actuated joint names.
-            dtype (Any, optional): Floating-point dtype. Defaults to ``np.float64``.
-            root_link (str | None, optional): Link to use as floating base.
-            gravity (Any, optional): 6D gravity vector. Defaults to standard Earth gravity.
+            joints_name_list (list[str] | None, optional): Actuated joints. Defaults to all
+                the non-fixed joints.
+            dtype (npt.DTypeLike, optional): Floating-point dtype.
+            root_link (str | None, optional): Link to use as floating base. Defaults to the
+                link without a parent.
+            gravity (Any, optional): 6D gravity vector.
         """
-        super().__init__(
-            urdfstring=urdfstring,
-            math=SpatialMath(dtype=dtype),
-            joints_name_list=joints_name_list,
-            root_link=root_link,
-            gravity=gravity,
-        )
+        factory = build_model_factory(urdfstring, SpatialMath(dtype))
+        super().__init__(factory, joints_name_list, root_link, gravity)

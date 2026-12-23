@@ -6,7 +6,9 @@ from typing import Any
 
 import torch
 
+from adam.core.kindyn_base import DEFAULT_GRAVITY
 from adam.parametric.computations_base import KinDynParametricBase
+from adam.pytorch.computations import default_device
 from adam.pytorch.torch_like import SpatialMath
 
 
@@ -21,18 +23,13 @@ class KinDynComputationsParametric(KinDynParametricBase[torch.Tensor]):
         device: torch.device | str | None = None,
         dtype: torch.dtype = torch.float64,
         root_link: str | None = None,
-        gravity: Any = None,
+        gravity: Any = DEFAULT_GRAVITY,
     ) -> None:
-        resolved_device = (
-            (torch.device("cuda") if torch.cuda.is_available() else torch.device("cpu"))
-            if device is None
-            else torch.device(device)
-        )
         super().__init__(
-            urdfstring=urdfstring,
-            joints_name_list=joints_name_list,
-            links_name_list=links_name_list,
-            math=SpatialMath(dtype=dtype, device=resolved_device),
-            root_link=root_link,
-            gravity=gravity,
+            urdfstring,
+            joints_name_list,
+            links_name_list,
+            SpatialMath(dtype, device or default_device()),
+            root_link,
+            gravity,
         )

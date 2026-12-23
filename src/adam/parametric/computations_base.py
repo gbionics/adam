@@ -5,24 +5,31 @@ from __future__ import annotations
 import warnings
 from typing import Any, Generic
 
-import urdf_parser_py.urdf
-
 from adam.core.array_ops import ArrayT
 from adam.core.constants import Representations
-from adam.core.kindyn_base import DEFAULT_GRAVITY
+from adam.core.kindyn_base import KinDynBase
 from adam.core.rbd_algorithms import RBDAlgorithms
 from adam.core.spatial_math import SpatialMath
-from adam.model import Model
-from adam.model.std_factories.std_model import (
-    URDFModelFactory,
-    get_xml_string,
-    urdf_remove_sensors_tags,
-)
-from adam.parametric.model import ParametricLink, URDFParametricModelFactory
+from adam.parametric.model import URDFParametricModelFactory
+
+
+def warn_unused_root_link(root_link: str | None) -> None:
+    if root_link is not None:
+        warnings.warn(
+            "The root_link argument is not used. The root link is automatically chosen as "
+            "the link with no parent in the URDF",
+            DeprecationWarning,
+            stacklevel=4,
+        )
 
 
 class KinDynParametricBase(Generic[ArrayT]):
-    """Shared base class for parametric floating-base kinematics and dynamics (NumPy/JAX/PyTorch)."""
+    """Kinematics and dynamics as functions of the parameters of some links.
+
+    The methods mirror the ones of :class:`~adam.core.KinDynBase`, with two more arguments
+    ordered as ``links_name_list``: ``length_multiplier``, scaling the nominal lengths, and
+    ``densities``.
+    """
 
     def __init__(
         self,
@@ -30,70 +37,33 @@ class KinDynParametricBase(Generic[ArrayT]):
         joints_name_list: list[str],
         links_name_list: list[str],
         math: SpatialMath[ArrayT],
-        root_link: str | None = None,
-        gravity: Any = None,
+        root_link: str | None,
+        gravity: Any,
     ) -> None:
-        self.math = math
-        self.urdfstring = urdfstring
-        self.joints_name_list = joints_name_list
+        warn_unused_root_link(root_link)
         self.links_name_list = links_name_list
-        self.g = math.ops.as_vector(DEFAULT_GRAVITY if gravity is None else gravity)
-        self._rep_value: int = Representations.MIXED_REPRESENTATION.value
-
-        # Parse URDF XML once instead of re-reading from disk on every evaluation.
-        self._resource_roots = URDFModelFactory._infer_resource_roots(urdfstring)
-        xml_string = urdf_remove_sensors_tags(get_xml_string(urdfstring))
-        self._urdf_desc = urdf_parser_py.urdf.URDF.from_xml_string(xml_string)
-
-        ones = [1.0] * len(self.links_name_list)
-        self.rbdalgos: RBDAlgorithms[ArrayT] = self._build_rbdalgos(ones, ones)
+        self.joints_name_list = joints_name_list
+        self.g = gravity
+        nominal = [1.0] * len(links_name_list)
+        self._factory = URDFParametricModelFactory(
+            urdfstring, math, links_name_list, nominal, nominal
+        )
+        self.representation = Representations.MIXED_REPRESENTATION
+        self.rbdalgos: RBDAlgorithms[ArrayT] = self._at(nominal, nominal).rbdalgos
         self.NDoF = self.rbdalgos.NDoF
-        self._zero_gravity = math.zeros(6)
-        self._zero_base_vel = math.zeros(6)
-        self._zero_joint_vel = math.zeros(self.NDoF)
 
-        if root_link is not None:
-            warnings.warn(
-                "The root_link argument is not used. The root link is automatically chosen as the link with no parent in the URDF",
-                DeprecationWarning,
-                stacklevel=3,
-            )
-
-    @property
-    def representation(self) -> Representations:
-        return Representations(self._rep_value)
-
-    @representation.setter
-    def representation(self, representation: Representations) -> None:
-        self._rep_value = Representations(representation).value
-        self.rbdalgos.set_frame_velocity_representation(representation)
+    def _at(self, length_multiplier: Any, densities: Any) -> KinDynBase[ArrayT]:
+        """Kinematics and dynamics of the robot with the given parameters."""
+        factory = self._factory.with_parameters(length_multiplier, densities)
+        kindyn = KinDynBase(factory, self.joints_name_list, gravity=self.g)
+        kindyn.set_frame_velocity_representation(self.representation)
+        return kindyn
 
     def set_frame_velocity_representation(
         self, representation: Representations
     ) -> None:
-        """Sets the velocity representation used for frame quantities.
-
-        Args:
-            representation (Representations): Velocity representation to use.
-        """
+        """Sets the representation of the velocity of the frames."""
         self.representation = representation
-
-    def _build_rbdalgos(
-        self, length_multiplier: Any, densities: Any
-    ) -> RBDAlgorithms[ArrayT]:
-        factory = URDFParametricModelFactory(
-            path=self.urdfstring,
-            math=self.math,
-            links_name_list=self.links_name_list,
-            length_multiplier=length_multiplier,
-            densities=densities,
-            urdf_desc=self._urdf_desc,
-            resource_roots=self._resource_roots,
-        )
-        model = Model.build(factory=factory, joints_name_list=self.joints_name_list)
-        rbdalgos: RBDAlgorithms[ArrayT] = RBDAlgorithms(model=model, math=self.math)
-        rbdalgos._rep_value = self._rep_value
-        return rbdalgos
 
     def mass_matrix(
         self,
@@ -102,19 +72,9 @@ class KinDynParametricBase(Generic[ArrayT]):
         length_multiplier: Any,
         densities: Any,
     ) -> ArrayT:
-        """Returns the Mass Matrix computed with CRBA for the given link parameters.
-
-        Args:
-            base_transform: Homogeneous transform from base to world frame.
-            joint_positions: Joint positions vector.
-            length_multiplier: Length multipliers of the parametrized links.
-            densities: Densities of the parametrized links.
-
-        Returns:
-            Mass matrix of shape ``(6 + NDoF, 6 + NDoF)``.
-        """
-        rbd = self._build_rbdalgos(length_multiplier, densities)
-        return rbd.mass_matrix(base_transform, joint_positions)
+        """Returns the Mass Matrix."""
+        kindyn = self._at(length_multiplier, densities)
+        return kindyn.mass_matrix(base_transform, joint_positions)
 
     def centroidal_momentum_matrix(
         self,
@@ -123,19 +83,9 @@ class KinDynParametricBase(Generic[ArrayT]):
         length_multiplier: Any,
         densities: Any,
     ) -> ArrayT:
-        """Returns the Centroidal Momentum Matrix computed with CRBA.
-
-        Args:
-            base_transform: Homogeneous transform from base to world frame.
-            joint_positions: Joint positions vector.
-            length_multiplier: Length multipliers of the parametrized links.
-            densities: Densities of the parametrized links.
-
-        Returns:
-            Centroidal momentum matrix of shape ``(6, 6 + NDoF)``.
-        """
-        rbd = self._build_rbdalgos(length_multiplier, densities)
-        return rbd.centroidal_momentum_matrix(base_transform, joint_positions)
+        """Returns the Centroidal Momentum Matrix."""
+        kindyn = self._at(length_multiplier, densities)
+        return kindyn.centroidal_momentum_matrix(base_transform, joint_positions)
 
     def forward_kinematics(
         self,
@@ -145,20 +95,9 @@ class KinDynParametricBase(Generic[ArrayT]):
         length_multiplier: Any,
         densities: Any,
     ) -> ArrayT:
-        """Computes the forward kinematics relative to ``frame``.
-
-        Args:
-            frame (str): Target link or frame name.
-            base_transform: Homogeneous transform from base to world frame.
-            joint_positions: Joint positions vector.
-            length_multiplier: Length multipliers of the parametrized links.
-            densities: Densities of the parametrized links.
-
-        Returns:
-            4x4 homogeneous transform from ``frame`` to world frame.
-        """
-        rbd = self._build_rbdalgos(length_multiplier, densities)
-        return rbd.forward_kinematics(frame, base_transform, joint_positions)
+        """Returns the homogeneous transform from ``frame`` to world."""
+        kindyn = self._at(length_multiplier, densities)
+        return kindyn.forward_kinematics(frame, base_transform, joint_positions)
 
     def jacobian(
         self,
@@ -168,20 +107,9 @@ class KinDynParametricBase(Generic[ArrayT]):
         length_multiplier: Any,
         densities: Any,
     ) -> ArrayT:
-        """Returns the floating-base Jacobian relative to ``frame``.
-
-        Args:
-            frame (str): Target link or frame name.
-            base_transform: Homogeneous transform from base to world frame.
-            joint_positions: Joint positions vector.
-            length_multiplier: Length multipliers of the parametrized links.
-            densities: Densities of the parametrized links.
-
-        Returns:
-            Jacobian matrix of shape ``(6, 6 + NDoF)``.
-        """
-        rbd = self._build_rbdalgos(length_multiplier, densities)
-        return rbd.jacobian(frame, base_transform, joint_positions)
+        """Returns the floating-base Jacobian of ``frame``."""
+        kindyn = self._at(length_multiplier, densities)
+        return kindyn.jacobian(frame, base_transform, joint_positions)
 
     def relative_jacobian(
         self,
@@ -190,19 +118,9 @@ class KinDynParametricBase(Generic[ArrayT]):
         length_multiplier: Any,
         densities: Any,
     ) -> ArrayT:
-        """Returns the Jacobian between the root link and ``frame``.
-
-        Args:
-            frame (str): Tip link or frame of the chain.
-            joint_positions: Joint positions vector.
-            length_multiplier: Length multipliers of the parametrized links.
-            densities: Densities of the parametrized links.
-
-        Returns:
-            Relative Jacobian matrix of shape ``(6, NDoF)``.
-        """
-        rbd = self._build_rbdalgos(length_multiplier, densities)
-        return rbd.relative_jacobian(frame, joint_positions)
+        """Returns the Jacobian between the root link and ``frame``."""
+        kindyn = self._at(length_multiplier, densities)
+        return kindyn.relative_jacobian(frame, joint_positions)
 
     def jacobian_dot(
         self,
@@ -214,22 +132,9 @@ class KinDynParametricBase(Generic[ArrayT]):
         length_multiplier: Any,
         densities: Any,
     ) -> ArrayT:
-        """Returns the Jacobian time derivative relative to ``frame``.
-
-        Args:
-            frame (str): Target link or frame name.
-            base_transform: Homogeneous transform from base to world frame.
-            joint_positions: Joint positions vector.
-            base_velocity: 6D base spatial velocity.
-            joint_velocities: Joint velocities vector.
-            length_multiplier: Length multipliers of the parametrized links.
-            densities: Densities of the parametrized links.
-
-        Returns:
-            Jacobian derivative matrix of shape ``(6, 6 + NDoF)``.
-        """
-        rbd = self._build_rbdalgos(length_multiplier, densities)
-        return rbd.jacobian_dot(
+        """Returns the time derivative of the Jacobian of ``frame``."""
+        kindyn = self._at(length_multiplier, densities)
+        return kindyn.jacobian_dot(
             frame, base_transform, joint_positions, base_velocity, joint_velocities
         )
 
@@ -240,19 +145,9 @@ class KinDynParametricBase(Generic[ArrayT]):
         length_multiplier: Any,
         densities: Any,
     ) -> ArrayT:
-        """Returns the Center of Mass position.
-
-        Args:
-            base_transform: Homogeneous transform from base to world frame.
-            joint_positions: Joint positions vector.
-            length_multiplier: Length multipliers of the parametrized links.
-            densities: Densities of the parametrized links.
-
-        Returns:
-            3D Center of Mass position vector.
-        """
-        rbd = self._build_rbdalgos(length_multiplier, densities)
-        return rbd.CoM_position(base_transform, joint_positions)
+        """Returns the Center of Mass position."""
+        kindyn = self._at(length_multiplier, densities)
+        return kindyn.CoM_position(base_transform, joint_positions)
 
     def CoM_jacobian(
         self,
@@ -261,19 +156,9 @@ class KinDynParametricBase(Generic[ArrayT]):
         length_multiplier: Any,
         densities: Any,
     ) -> ArrayT:
-        """Returns the Center of Mass Jacobian.
-
-        Args:
-            base_transform: Homogeneous transform from base to world frame.
-            joint_positions: Joint positions vector.
-            length_multiplier: Length multipliers of the parametrized links.
-            densities: Densities of the parametrized links.
-
-        Returns:
-            CoM Jacobian matrix of shape ``(3, 6 + NDoF)``.
-        """
-        rbd = self._build_rbdalgos(length_multiplier, densities)
-        return rbd.CoM_jacobian(base_transform, joint_positions)
+        """Returns the Center of Mass Jacobian."""
+        kindyn = self._at(length_multiplier, densities)
+        return kindyn.CoM_jacobian(base_transform, joint_positions)
 
     def bias_force(
         self,
@@ -284,22 +169,10 @@ class KinDynParametricBase(Generic[ArrayT]):
         length_multiplier: Any,
         densities: Any,
     ) -> ArrayT:
-        """Returns the bias force via reduced RNEA.
-
-        Args:
-            base_transform: Homogeneous transform from base to world frame.
-            joint_positions: Joint positions vector.
-            base_velocity: 6D base spatial velocity.
-            joint_velocities: Joint velocities vector.
-            length_multiplier: Length multipliers of the parametrized links.
-            densities: Densities of the parametrized links.
-
-        Returns:
-            Generalized bias force vector of shape ``(6 + NDoF,)``.
-        """
-        rbd = self._build_rbdalgos(length_multiplier, densities)
-        return rbd.rnea(
-            base_transform, joint_positions, base_velocity, joint_velocities, self.g
+        """Returns the bias force, i.e. the sum of the Coriolis and gravity terms."""
+        kindyn = self._at(length_multiplier, densities)
+        return kindyn.bias_force(
+            base_transform, joint_positions, base_velocity, joint_velocities
         )
 
     def coriolis_term(
@@ -311,26 +184,10 @@ class KinDynParametricBase(Generic[ArrayT]):
         length_multiplier: Any,
         densities: Any,
     ) -> ArrayT:
-        """Returns the Coriolis/centrifugal term via reduced RNEA with zero gravity.
-
-        Args:
-            base_transform: Homogeneous transform from base to world frame.
-            joint_positions: Joint positions vector.
-            base_velocity: 6D base spatial velocity.
-            joint_velocities: Joint velocities vector.
-            length_multiplier: Length multipliers of the parametrized links.
-            densities: Densities of the parametrized links.
-
-        Returns:
-            Generalized Coriolis force vector of shape ``(6 + NDoF,)``.
-        """
-        rbd = self._build_rbdalgos(length_multiplier, densities)
-        return rbd.rnea(
-            base_transform,
-            joint_positions,
-            base_velocity,
-            joint_velocities,
-            self._zero_gravity,
+        """Returns the Coriolis term."""
+        kindyn = self._at(length_multiplier, densities)
+        return kindyn.coriolis_term(
+            base_transform, joint_positions, base_velocity, joint_velocities
         )
 
     def gravity_term(
@@ -340,55 +197,14 @@ class KinDynParametricBase(Generic[ArrayT]):
         length_multiplier: Any,
         densities: Any,
     ) -> ArrayT:
-        """Returns the gravity term via reduced RNEA with zero velocity.
-
-        Args:
-            base_transform: Homogeneous transform from base to world frame.
-            joint_positions: Joint positions vector.
-            length_multiplier: Length multipliers of the parametrized links.
-            densities: Densities of the parametrized links.
-
-        Returns:
-            Generalized gravity force vector of shape ``(6 + NDoF,)``.
-        """
-        rbd = self._build_rbdalgos(length_multiplier, densities)
-        return rbd.rnea(
-            base_transform,
-            joint_positions,
-            self._zero_base_vel,
-            self._zero_joint_vel,
-            self.g,
-        )
+        """Returns the gravity term."""
+        kindyn = self._at(length_multiplier, densities)
+        return kindyn.gravity_term(base_transform, joint_positions)
 
     def get_total_mass(self, length_multiplier: Any, densities: Any) -> ArrayT:
-        """Returns the total mass of the robot for the given link parameters.
-
-        Args:
-            length_multiplier: Length multipliers of the parametrized links.
-            densities: Densities of the parametrized links.
-
-        Returns:
-            Scalar total mass of the robot.
-        """
-        rbd = self._build_rbdalgos(length_multiplier, densities)
-        return rbd.get_total_mass()
+        """Returns the total mass of the robot."""
+        return self._at(length_multiplier, densities).get_total_mass()
 
     def get_original_densities(self) -> list[float]:
-        """Returns the nominal densities of the parametrized links from the URDF.
-
-        Returns:
-            list[float]: Original densities ordered as ``links_name_list``.
-
-        Raises:
-            TypeError: If a configured parametric link is not a ``ParametricLink``.
-        """
-        densities = []
-        model = self.rbdalgos.model
-        for name in self.links_name_list:
-            link = model.links[name]
-            if not isinstance(link, ParametricLink):
-                raise TypeError(
-                    f"Expected link {name!r} to be a ParametricLink, got {type(link).__name__}"
-                )
-            densities.append(link.original_density)
-        return densities
+        """Returns the densities of the parametric links in the URDF."""
+        return self._factory.original_densities()
