@@ -218,45 +218,6 @@ def test_batched_aba_matches_single_evaluations(setup_test):
     np.testing.assert_allclose(batched, np.stack(single))
 
 
-def test_to_numpy_singledispatch_across_backends():
-    import casadi as cs
-    import torch
-
-    import adam.casadi  # noqa: F401
-    import adam.pytorch  # noqa: F401
-    from adam.casadi.casadi_like import SpatialMath
-    from adam.core.array_ops import to_numpy
-
-    np.testing.assert_allclose(to_numpy(torch.tensor([1.0, 2.0])), [1.0, 2.0])
-    np.testing.assert_allclose(to_numpy(cs.DM([3.0, 4.0])).ravel(), [3.0, 4.0])
-    np.testing.assert_allclose(to_numpy(cs.SX([5.0, 6.0])).ravel(), [5.0, 6.0])
-    np.testing.assert_allclose(to_numpy(cs.MX([7.0, 8.0])).ravel(), [7.0, 8.0])
-    vec = SpatialMath().as_vector([1.5, 2.5, 3.5])
-    assert to_numpy(vec).shape == (3,)
-    np.testing.assert_allclose(to_numpy(vec), [1.5, 2.5, 3.5])
-
-    class _FakeCudaGradArray:
-        def __init__(self, arr):
-            self._arr = arr
-            self.detached = False
-            self.moved_to_cpu = False
-
-        def detach(self):
-            self.detached = True
-            return self
-
-        def cpu(self):
-            self.moved_to_cpu = True
-            return self
-
-        def numpy(self):
-            assert self.detached and self.moved_to_cpu
-            return self._arr
-
-    fake = _FakeCudaGradArray(np.array([9.0, 10.0]))
-    np.testing.assert_allclose(to_numpy(fake), [9.0, 10.0])
-
-
 def test_rotated_prismatic_joint_matches_idyntree():
     import idyntree.bindings as idyn
 

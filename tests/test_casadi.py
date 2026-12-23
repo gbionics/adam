@@ -4,6 +4,8 @@ import pytest
 from conftest import RobotCfg, State
 
 from adam.casadi import KinDynComputations
+from adam.casadi.casadi_like import SpatialMath
+from adam.core.array_ops import to_numpy
 
 
 @pytest.fixture(scope="module")
@@ -328,3 +330,9 @@ def test_python_sequence_of_symbolic_scalars():
         [0.3, -0.4],
     )
     assert cs.DM(fn(0.5, 0.3, -0.4)) - expected == pytest.approx(0.0, abs=1e-9)
+
+
+@pytest.mark.parametrize("to_backend", [cs.DM, cs.SX, cs.MX, SpatialMath().as_vector])
+def test_to_numpy(to_backend):
+    values = [1.0, 2.0, 3.0]
+    np.testing.assert_allclose(to_numpy(to_backend(values)).ravel(), values)

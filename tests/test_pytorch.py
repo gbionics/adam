@@ -3,6 +3,7 @@ import pytest
 import torch
 from conftest import RobotCfg, State, to_numpy
 
+from adam.core import array_ops
 from adam.pytorch import KinDynComputations
 
 
@@ -203,3 +204,9 @@ def test_aba(setup_test):
     residual = M @ adam_qdd + h - full_tau - generalized_external_wrenches
 
     assert to_numpy(residual) == pytest.approx(0.0, abs=1e-4)
+
+
+def test_to_numpy_of_a_tensor_requiring_grad(device):
+    values = [1.0, 2.0, 3.0]
+    tensor = torch.tensor(values, device=device, requires_grad=True)
+    np.testing.assert_allclose(array_ops.to_numpy(tensor), values)
