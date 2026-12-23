@@ -114,7 +114,6 @@ def _define_joint(
         # USD only supports the coordinate axes: the ADAM loader reads the exact axis from
         # a custom attribute, the other tools get the closest one.
         axis = to_numpy(joint.axis)
-        axis = axis / np.linalg.norm(axis)
         usd_joint.CreateAxisAttr("XYZ"[np.argmax(np.abs(axis))])
         usd_joint.GetPrim().CreateAttribute("adam:axis", Sdf.ValueTypeNames.Float3).Set(
             Gf.Vec3f(axis.tolist())
