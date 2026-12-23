@@ -82,7 +82,7 @@ You can also use the functional converter API:
 
 .. code-block:: python
 
-    from adam.model.conversions import model_to_usd
+    from adam.model.conversions.usd import model_to_usd
 
     model_to_usd(model, "robot.usd", robot_prim_path="/Robot")
 
