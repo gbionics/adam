@@ -141,17 +141,17 @@ def to_idyntree_model(model: Model) -> idyntree.Model:
         for visual in visuals:
             output.visualSolidShapes().addSingleLinkSolidShape(i, visual)
 
-    for node in model.tree:
-        for joint in node.arcs:
-            parent, child = map(output.getLinkIndex, (joint.parent, joint.child))
-            index = output.addJoint(joint.name, to_idyntree_joint(joint, parent, child))
-            assert output.isValidJointIndex(index)
-
+    # The joints keep their original direction, also when the model is re-rooted: the base
+    # is the first link added.
     for joint in model.joints.values():
         if joint.child in model.frames:
             assert output.addAdditionalFrameToLink(
                 joint.parent, joint.child, _to_idyntree_transform(joint.origin)
             )
+        else:
+            parent, child = map(output.getLinkIndex, (joint.parent, joint.child))
+            index = output.addJoint(joint.name, to_idyntree_joint(joint, parent, child))
+            assert output.isValidJointIndex(index)
 
     model_reducer = idyntree.ModelLoader()
     model_reducer.loadReducedModelFromFullModel(output, model.actuated_joints)
