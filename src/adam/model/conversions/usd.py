@@ -115,9 +115,9 @@ def _define_joint(
         # a custom attribute, the other tools get the closest one.
         axis = to_numpy(joint.axis)
         usd_joint.CreateAxisAttr("XYZ"[np.argmax(np.abs(axis))])
-        usd_joint.GetPrim().CreateAttribute("adam:axis", Sdf.ValueTypeNames.Float3).Set(
-            Gf.Vec3f(axis.tolist())
-        )
+        usd_joint.GetPrim().CreateAttribute(
+            "adam:axis", Sdf.ValueTypeNames.Double3
+        ).Set(Gf.Vec3d(axis.tolist()))
         limits = np.array([joint.limit.lower, joint.limit.upper], dtype=float)
         if joint.type != "continuous" and np.isfinite(limits).all():
             lower, upper = limits if joint.type == "prismatic" else np.degrees(limits)

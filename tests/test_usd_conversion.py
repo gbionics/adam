@@ -110,3 +110,17 @@ def test_model_to_usd_preserves_rotated_inertial_frame(tmp_path):
         atol=1e-6,
         rtol=1e-6,
     )
+
+
+def test_model_to_usd_preserves_the_joint_axis_in_double_precision(tmp_path):
+    link = """<link name="{}"><inertial><mass value="1"/>
+        <inertia ixx="1" iyy="1" izz="1" ixy="0" ixz="0" iyz="0"/></inertial></link>"""
+    urdf = f"""<robot name="robot">{link.format("base")}{link.format("tip")}
+        <joint name="joint" type="continuous">
+          <parent link="base"/><child link="tip"/><axis xyz="1 2 3"/>
+        </joint></robot>"""
+    model = KinDynComputations(urdf, ["joint"]).model
+    usd_path = model.to_usd(tmp_path / "robot.usda")
+
+    axis = KinDynComputations.from_usd(usd_path).model.joints["joint"].axis
+    np.testing.assert_allclose(axis, model.joints["joint"].axis, rtol=0, atol=1e-15)
