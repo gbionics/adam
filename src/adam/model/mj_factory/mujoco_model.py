@@ -33,7 +33,9 @@ class MujocoModelFactory(StdModelFactory):
         for body in bodies:
             links.append(self._link(mj_model, body, math))
             if body.parentid[0] > 0:
-                joints.extend(self._joints_of(mj_model, body))
+                anchors, body_joints = self._connect(mj_model, body)
+                links.extend(anchors)
+                joints.extend(body_joints)
 
         for site in (mj_model.site(i) for i in range(mj_model.nsite)):
             name = site.name or f"site_{site.id}"
@@ -74,31 +76,46 @@ class MujocoModelFactory(StdModelFactory):
             origin=origin,
         )
 
-    def _joints_of(self, mj_model: mujoco.MjModel, body: Any) -> list[urdf.Joint]:
-        """Joints between a body and its parent."""
-        parent = self._body_names[body.parentid[0]]
-        child = self._body_names[body.id]
-        rotation = _rotation(body.quat)
-        if body.jntnum[0] == 0:
-            return [self._fixed_joint(parent, child, urdf_pose(body.pos, rotation))]
+    def _connect(
+        self, mj_model: mujoco.MjModel, body: Any
+    ) -> tuple[list[urdf.Link], list[urdf.Joint]]:
+        """Massless links and joints connecting a body to its parent.
 
+        MuJoCo applies the joints of a body in sequence, each about its own anchor
+        ``joint.pos``, while a URDF joint moves one link about the origin of that link. A
+        link is hence placed at each anchor, unless the last one is the body origin.
+        """
+        parent, child = self._body_names[body.parentid[0]], self._body_names[body.id]
+        position, rotation = body.pos, _rotation(body.quat)
+        links, joints = [], []
         first = body.jntadr[0]
-        mj_joints = [mj_model.joint(first + i) for i in range(body.jntnum[0])]
-        return [
-            urdf.Joint(
-                name=joint.name or f"joint_{joint.id}",
-                parent=parent,
-                child=child,
-                joint_type=_JOINT_TYPES[joint.type[0]],
-                axis=joint.axis,
-                origin=urdf_pose(body.pos + rotation.apply(joint.pos), rotation),
-                limit=(
-                    urdf.JointLimit(lower=joint.range[0], upper=joint.range[1])
-                    if joint.limited[0]
-                    else None
-                ),
+        for joint in (mj_model.joint(first + i) for i in range(body.jntnum[0])):
+            name = joint.name or f"joint_{joint.id}"
+            if joint.type[0] not in _JOINT_TYPES:
+                raise ValueError(f"Unsupported MuJoCo joint type for joint {name!r}.")
+            anchor = f"{child}_{name}_anchor"
+            links.append(urdf.Link(name=anchor))
+            joints.append(
+                urdf.Joint(
+                    name=name,
+                    parent=parent,
+                    child=anchor,
+                    joint_type=_JOINT_TYPES[joint.type[0]],
+                    axis=joint.axis,
+                    origin=urdf_pose(position + rotation.apply(joint.pos), rotation),
+                    limit=(
+                        urdf.JointLimit(lower=joint.range[0], upper=joint.range[1])
+                        if joint.limited[0]
+                        else None
+                    ),
+                )
             )
-            for joint in mj_joints
-            # The pose of free and ball joints is provided externally.
-            if joint.type[0] in _JOINT_TYPES
-        ]
+            parent, position, rotation = anchor, -joint.pos, Rotation.identity()
+
+        if joints and not position.any():
+            links.pop()
+            joints[-1].child = child
+        else:
+            origin = urdf_pose(position, rotation)
+            joints.append(self._fixed_joint(parent, child, origin))
+        return links, joints

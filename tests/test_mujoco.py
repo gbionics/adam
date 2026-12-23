@@ -354,3 +354,48 @@ def test_models_built_from_one_factory_do_not_share_joint_indices():
 
     assert (both.joints["j1"].idx, both.joints["j2"].idx) == (0, 1)
     assert (only_j2.joints["j1"].idx, only_j2.joints["j2"].idx) == (None, 0)
+
+
+@pytest.mark.parametrize(
+    "joints",
+    [
+        '<joint name="x" axis="0 0 1" pos="0.1 0.05 0"/>',
+        '<joint name="x" axis="0 0 1"/><joint name="y" axis="1 0 0"/>',
+        '<joint name="x" type="slide" axis="1 1 0"/>'
+        '<joint name="y" axis="1 0 0" pos="0 0.1 0.2"/>'
+        '<joint name="w" axis="0 1 0" pos="0.1 0 0.3"/>',
+    ],
+    ids=["offset", "two_joints", "three_offset_joints"],
+)
+def test_body_with_offset_or_multiple_joints(joints):
+    model = mujoco.MjModel.from_xml_string(f"""
+    <mujoco><worldbody><body name="base"><freejoint/><geom size="0.1" mass="1"/>
+      <body name="a" pos="0.1 0.2 0.3" quat="0.9 0.1 0.3 0.2">{joints}
+        <geom size="0.1 0.2 0.3" type="box" mass="2" pos="0.1 0 0.05"/>
+        <body name="b" pos="0.2 0 0"><joint name="z" axis="0 1 0"/>
+          <geom size="0.05" mass="1" pos="0 0.1 0"/>
+        </body></body></body></worldbody></mujoco>
+    """)
+    data = mujoco.MjData(model)
+    n = model.nv - 6
+    q, q_dot = np.linspace(0.4, 0.9, n), np.linspace(-0.5, 0.8, n)
+    # With the base at the identity and at rest, MuJoCo uses the mixed representation.
+    _set_state(model, data, np.r_[0, 0, 0, 1, 0, 0, 0, q], np.r_[np.zeros(6), q_dot])
+    mass_matrix = np.zeros((model.nv, model.nv))
+    mujoco.mj_fullM(model, data, mass_matrix)
+
+    names = [model.joint(i).name for i in range(1, model.njnt)]
+    kin_dyn = KinDynComputations.from_mujoco_model(
+        model, joints_name_list=names, gravity=np.r_[model.opt.gravity, np.zeros(3)]
+    )
+    H = np.eye(4)
+    for body in ("a", "b"):
+        pose = kin_dyn.forward_kinematics(body, H, q)
+        np.testing.assert_allclose(pose[:3, 3], data.body(body).xpos, atol=1e-10)
+        np.testing.assert_allclose(
+            pose[:3, :3], data.body(body).xmat.reshape(3, 3), atol=1e-10
+        )
+    np.testing.assert_allclose(kin_dyn.mass_matrix(H, q), mass_matrix, atol=1e-10)
+    np.testing.assert_allclose(
+        kin_dyn.bias_force(H, q, np.zeros(6), q_dot), data.qfrc_bias, atol=1e-10
+    )
