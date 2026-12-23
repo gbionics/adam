@@ -67,6 +67,33 @@ ROBOTS = [
 ROOT_LINKS = [None, "l_ankle_2"]
 
 
+REDUCED_JOINTS = ["torso_pitch", "l_shoulder_pitch", "l_elbow", "l_hip_pitch", "l_knee"]
+# Every method as a function of the same inputs, for the tests of autograd.
+KINDYN_METHODS = {
+    "mass_matrix": lambda kd, H, s, v, sd, tau: kd.mass_matrix(H, s),
+    "centroidal_momentum_matrix": lambda kd, H, s, v, sd, tau: (
+        kd.centroidal_momentum_matrix(H, s)
+    ),
+    "forward_kinematics": lambda kd, H, s, v, sd, tau: (
+        kd.forward_kinematics("l_sole", H, s)
+    ),
+    "link_poses": lambda kd, H, s, v, sd, tau: kd.link_poses(H, s)["head"],
+    "jacobian": lambda kd, H, s, v, sd, tau: kd.jacobian("l_sole", H, s),
+    "relative_jacobian": lambda kd, H, s, v, sd, tau: kd.relative_jacobian("l_sole", s),
+    "jacobian_dot": lambda kd, H, s, v, sd, tau: kd.jacobian_dot("l_sole", H, s, v, sd),
+    "CoM_position": lambda kd, H, s, v, sd, tau: kd.CoM_position(H, s),
+    "CoM_jacobian": lambda kd, H, s, v, sd, tau: kd.CoM_jacobian(H, s),
+    "bias_force": lambda kd, H, s, v, sd, tau: kd.bias_force(H, s, v, sd),
+    "coriolis_term": lambda kd, H, s, v, sd, tau: kd.coriolis_term(H, s, v, sd),
+    "gravity_term": lambda kd, H, s, v, sd, tau: kd.gravity_term(H, s),
+    "aba": lambda kd, H, s, v, sd, tau: kd.aba(H, s, v, sd, tau),
+    # The base velocity is also used as wrench, to cover the gradient of the latter.
+    "aba_external_wrenches": lambda kd, H, s, v, sd, tau: (
+        kd.aba(H, s, v, sd, tau, {"l_sole": v})
+    ),
+}
+
+
 def get_robot_model_path(robot_name: str) -> str:
     if robot_name == "StickBot":
         model_path = "stickbot.urdf"
