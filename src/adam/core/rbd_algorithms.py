@@ -12,32 +12,57 @@ from adam.model import Model
 
 
 class RBDAlgorithms(Generic[ArrayT]):
-    """Rigid-body algorithms for floating-base systems (Featherstone, 2008).
+    r"""Rigid-body algorithms for floating-base systems (Featherstone, 2008).
 
     The algorithms run on ``model.bodies``: body 0 is the floating base and every other
     body is moved by exactly one actuated joint. Frame quantities are expressed in the
     active velocity representation ``C``; ``B`` denotes the base and ``L`` the target
     frame. All inputs accept leading batch dimensions on the backends supporting them.
+
+    The generalized velocity is :math:`\nu = (v_B, \dot{s})` and the equations of motion are
+
+    .. math::
+
+        M(q) \dot{\nu} + C(q, \nu) \nu + g(q)
+            = \begin{bmatrix} 0 \\ \tau \end{bmatrix} + \sum_k J_k^\top f_k
+
+    In the formulas :math:`p(i)` is the parent of body :math:`i`, :math:`S_i` the motion subspace
+    of its joint, :math:`{}^A X_B` the motion transform from :math:`B` to :math:`A` coordinates,
+    :math:`X_i = {}^i X_{p(i)}` and :math:`I_i` the spatial inertia.
     """
 
     def __init__(self, model: Model, math: SpatialMath[ArrayT]) -> None:
+        """Initialize the algorithms for a robot model and a math backend.
+
+        Args:
+            model (Model): Kinematic and dynamic model of the robot.
+            math (SpatialMath[ArrayT]): Spatial algebra of the backend.
+        """
         self.model = model
         self.math = math
         self.set_frame_velocity_representation(Representations.MIXED_REPRESENTATION)
 
     @property
     def NDoF(self) -> int:
+        """Number of actuated joints."""
         return self.model.NDoF
 
     @property
     def frame_velocity_representation(self) -> Representations:
-        """Active velocity representation."""
+        """Active velocity representation (body-fixed, mixed or inertial-fixed)."""
         return Representations(self._representation)
 
     def set_frame_velocity_representation(
         self, representation: Representations
     ) -> None:
-        """Set the velocity representation used by the subsequent calls."""
+        """Set the velocity representation used by the subsequent calls.
+
+        Args:
+            representation (Representations): Velocity representation to use.
+
+        Raises:
+            ValueError: If ``representation`` is not a valid :class:`Representations` value.
+        """
         # A plain int makes TorchDynamo recompile when the representation changes.
         self._representation = Representations(representation).value
 
@@ -72,7 +97,26 @@ class RBDAlgorithms(Generic[ArrayT]):
     def forward_kinematics(
         self, frame: str, base_transform: Any, joint_positions: Any
     ) -> ArrayT:
-        """Homogeneous transform from ``frame`` to world."""
+        r"""Compute the homogeneous transform from ``frame`` to world.
+
+        .. math::
+
+            {}^W H_F = {}^W H_B \Big( \prod_i {}^{p(i)} H_i(s_i) \Big) \, {}^b H_F
+
+        where :math:`i` runs over the bodies from the base to :math:`b`, the body holding the frame.
+
+        Args:
+            frame (str): Name of the target link or frame.
+            base_transform: Homogeneous transform(s) from base to world frame of shape
+                ``(..., 4, 4)``.
+            joint_positions: Joint position vector(s) of shape ``(..., NDoF)``.
+
+        Returns:
+            ArrayT: Homogeneous transform(s) of shape ``(..., 4, 4)``.
+
+        Raises:
+            ValueError: If ``frame`` is not in the robot model.
+        """
         q = self.math.as_vector(joint_positions)
         body_index, H = self.model.attachment(frame)
         for body in self.model.path_to_base(body_index):
@@ -82,7 +126,18 @@ class RBDAlgorithms(Generic[ArrayT]):
     def link_poses(
         self, base_transform: Any, joint_positions: Any
     ) -> dict[str, ArrayT]:
-        """Homogeneous transforms from every link to world, keyed by link name."""
+        """Compute the homogeneous transforms from every link to world.
+
+        Frames are not included: see :meth:`forward_kinematics`.
+
+        Args:
+            base_transform: Homogeneous transform(s) from base to world frame of shape
+                ``(..., 4, 4)``.
+            joint_positions: Joint position vector(s) of shape ``(..., NDoF)``.
+
+        Returns:
+            dict[str, ArrayT]: Pose(s) of shape ``(..., 4, 4)``, keyed by link name.
+        """
         q = self.math.as_vector(joint_positions)
         poses = [self.math.asarray(base_transform)]
         for body in self.model.bodies[1:]:
@@ -116,7 +171,29 @@ class RBDAlgorithms(Generic[ArrayT]):
         return self.math.concatenate([base_block, *dense])
 
     def jacobian(self, frame: str, base_transform: Any, joint_positions: Any) -> ArrayT:
-        """Floating-base Jacobian of ``frame``."""
+        r"""Compute the floating-base Jacobian of ``frame``.
+
+        Expressed in :attr:`frame_velocity_representation`.
+
+        .. math::
+
+            {}^C v_F = J \nu, \qquad
+            J = {}^C X_F \begin{bmatrix} {}^F X_B \, {}^B X_C & \cdots & {}^F X_i S_i & \cdots \end{bmatrix}
+
+        where the column of joint :math:`i` is zero if the joint does not move the frame.
+
+        Args:
+            frame (str): Name of the target link or frame.
+            base_transform: Homogeneous transform(s) from base to world frame of shape
+                ``(..., 4, 4)``.
+            joint_positions: Joint position vector(s) of shape ``(..., NDoF)``.
+
+        Returns:
+            ArrayT: Floating-base Jacobian of shape ``(..., 6, 6 + NDoF)``.
+
+        Raises:
+            ValueError: If ``frame`` is not in the robot model.
+        """
         H = self.math.asarray(base_transform)
         q = self.math.as_vector(joint_positions)
         adjoint, _, adjoint_inverse = self._adjoints()
@@ -127,7 +204,25 @@ class RBDAlgorithms(Generic[ArrayT]):
         )
 
     def relative_jacobian(self, frame: str, joint_positions: Any) -> ArrayT:
-        """Joint columns of the Jacobian of ``frame`` with the base at the identity."""
+        r"""Compute the Jacobian of ``frame`` relative to the root link.
+
+        These are the joint columns of :meth:`jacobian` with the base at the identity,
+        expressed in :attr:`frame_velocity_representation`.
+
+        .. math::
+
+            {}^C v_{B,F} = J \dot{s}
+
+        Args:
+            frame (str): Name of the target link or frame.
+            joint_positions: Joint position vector(s) of shape ``(..., NDoF)``.
+
+        Returns:
+            ArrayT: Relative Jacobian of shape ``(..., 6, NDoF)``.
+
+        Raises:
+            ValueError: If ``frame`` is not in the robot model.
+        """
         J = self.jacobian(frame, self.math.eye4, joint_positions)
         return self.math.submatrix(J, slice(None), slice(6, None))
 
@@ -139,7 +234,38 @@ class RBDAlgorithms(Generic[ArrayT]):
         base_velocity: Any,
         joint_velocities: Any,
     ) -> ArrayT:
-        """Time derivative of the floating-base Jacobian of ``frame``."""
+        r"""Compute the time derivative of the floating-base Jacobian of ``frame``.
+
+        Expressed in :attr:`frame_velocity_representation`.
+
+        .. math::
+
+            {}^C \dot{v}_F = J \dot{\nu} + \dot{J} \nu, \qquad
+            \dot{J} = {}^C \dot{X}_F \, {}^F J + {}^C X_F \, {}^F \dot{J}
+
+        where :math:`{}^F J` is the body-fixed Jacobian, whose joint columns vary as
+
+        .. math::
+
+            \frac{d}{dt} \left( {}^F X_i S_i \right) = {}^F v_{F,i} \times \left( {}^F X_i S_i \right)
+
+        with :math:`{}^F v_{F,i}` the velocity of body :math:`i` relative to the frame.
+
+        Args:
+            frame (str): Name of the target link or frame.
+            base_transform: Homogeneous transform(s) from base to world frame of shape
+                ``(..., 4, 4)``.
+            joint_positions: Joint position vector(s) of shape ``(..., NDoF)``.
+            base_velocity: 6D base velocity vector(s) of shape ``(..., 6)`` in
+                :attr:`frame_velocity_representation`.
+            joint_velocities: Joint velocity vector(s) of shape ``(..., NDoF)``.
+
+        Returns:
+            ArrayT: Jacobian time derivative of shape ``(..., 6, 6 + NDoF)``.
+
+        Raises:
+            ValueError: If ``frame`` is not in the robot model.
+        """
         math = self.math
         H = math.asarray(base_transform)
         q = math.as_vector(joint_positions)
@@ -174,7 +300,12 @@ class RBDAlgorithms(Generic[ArrayT]):
     # --- Composite rigid bodies: mass matrix, momentum and center of mass ---
 
     def _composite_inertias(self, X: list[ArrayT]) -> list[ArrayT]:
-        """Inertia of the subtree rooted at each body."""
+        r"""Inertia of the subtree rooted at each body.
+
+        .. math::
+
+            I^c_i = I_i + \sum_{j \,:\, p(j) = i} X_j^\top I^c_j X_j
+        """
         bodies = self.model.bodies
         inertias = [body.inertia for body in bodies]
         for i in range(len(bodies) - 1, 0, -1):
@@ -185,7 +316,26 @@ class RBDAlgorithms(Generic[ArrayT]):
         return inertias
 
     def mass_matrix(self, base_transform: Any, joint_positions: Any) -> ArrayT:
-        """Floating-base mass matrix, via the Composite Rigid Body Algorithm."""
+        r"""Compute the floating-base mass matrix.
+
+        Implements Featherstone's Composite Rigid Body Algorithm (CRBA), with the base
+        treated as a 6-DoF joint.
+
+        .. math::
+
+            M_{ij} = M_{ji}^\top = S_i^\top \, {}^j X_i^\top I^c_j S_j
+
+        for :math:`j` in the subtree of :math:`i`, and zero if the two are on different branches.
+        :math:`I^c_j` is the inertia of the subtree of :math:`j`, and :math:`S_0 = {}^B X_C`.
+
+        Args:
+            base_transform: Homogeneous transform(s) from base to world frame of shape
+                ``(..., 4, 4)``.
+            joint_positions: Joint position vector(s) of shape ``(..., NDoF)``.
+
+        Returns:
+            ArrayT: Mass matrix of shape ``(..., 6 + NDoF, 6 + NDoF)``.
+        """
         math = self.math
         bodies = self.model.bodies
         _, _, adjoint_inverse = self._adjoints()
@@ -211,7 +361,14 @@ class RBDAlgorithms(Generic[ArrayT]):
         return math.block(M)
 
     def _base_momentum(self, H: ArrayT, q: ArrayT) -> tuple[ArrayT, ArrayT]:
-        """Composite inertia, and momentum matrix about the base origin in base coordinates."""
+        r"""Composite inertia, and momentum matrix about the base origin in base coordinates.
+
+        .. math::
+
+            I^c_0, \qquad P = \begin{bmatrix}
+                I^c_0 \, {}^B X_C & \cdots & {}^i X_B^\top I^c_i S_i & \cdots
+            \end{bmatrix}
+        """
         math = self.math
         _, _, adjoint_inverse = self._adjoints()
         X = self._joint_transforms(q)
@@ -229,7 +386,29 @@ class RBDAlgorithms(Generic[ArrayT]):
     def centroidal_momentum_matrix(
         self, base_transform: Any, joint_positions: Any
     ) -> ArrayT:
-        """Centroidal Momentum Matrix (Orin et al., 2013)."""
+        r"""Compute the Centroidal Momentum Matrix (Orin et al., 2013).
+
+        Maps the generalized velocity to the momentum about the center of mass, without
+        assembling the mass matrix.
+
+        .. math::
+
+            h_G = J_{cm} \nu, \qquad
+            J_{cm} = \begin{bmatrix} R & 0 \\ 0 & R \end{bmatrix}
+                \begin{bmatrix} 1 & 0 \\ -c^\wedge & 1 \end{bmatrix} P
+
+        where :math:`P \nu` is the momentum about the base origin and :math:`c` the center of mass,
+        both in base coordinates. :math:`R = {}^W R_B`, or the identity in the body-fixed
+        representation.
+
+        Args:
+            base_transform: Homogeneous transform(s) from base to world frame of shape
+                ``(..., 4, 4)``.
+            joint_positions: Joint position vector(s) of shape ``(..., NDoF)``.
+
+        Returns:
+            ArrayT: Centroidal momentum matrix of shape ``(..., 6, 6 + NDoF)``.
+        """
         math = self.math
         H = math.asarray(base_transform)
         inertia, momentum = self._base_momentum(H, math.as_vector(joint_positions))
@@ -247,7 +426,22 @@ class RBDAlgorithms(Generic[ArrayT]):
         return math.adjoint_mixed(H) @ Jcm
 
     def CoM_position(self, base_transform: Any, joint_positions: Any) -> ArrayT:
-        """Center of mass position in world coordinates."""
+        r"""Compute the center of mass position in world coordinates.
+
+        .. math::
+
+            p_G = \frac{1}{m} \sum_i m_i \, {}^W H_i \, c_i
+
+        where :math:`c_i` is the center of mass of link :math:`i` in homogeneous link coordinates.
+
+        Args:
+            base_transform: Homogeneous transform(s) from base to world frame of shape
+                ``(..., 4, 4)``.
+            joint_positions: Joint position vector(s) of shape ``(..., NDoF)``.
+
+        Returns:
+            ArrayT: Center of mass position(s) of shape ``(..., 3)``.
+        """
         poses = self.link_poses(base_transform, joint_positions)
         moments = [
             self.math.mxv(poses[name], link.first_moment())
@@ -256,7 +450,25 @@ class RBDAlgorithms(Generic[ArrayT]):
         return self.math.segment(sum(moments), 0, 3) / self.get_total_mass()
 
     def CoM_jacobian(self, base_transform: Any, joint_positions: Any) -> ArrayT:
-        """Jacobian of the center of mass position."""
+        r"""Compute the Jacobian of the center of mass position.
+
+        Maps the generalized velocity, in :attr:`frame_velocity_representation`, to the
+        linear velocity of the center of mass in world coordinates.
+
+        .. math::
+
+            \dot{p}_G = J_G \nu, \qquad J_G = \frac{1}{m} \, {}^W R_B \, P_{lin}
+
+        where :math:`P_{lin}` are the linear rows of the momentum matrix in base coordinates.
+
+        Args:
+            base_transform: Homogeneous transform(s) from base to world frame of shape
+                ``(..., 4, 4)``.
+            joint_positions: Joint position vector(s) of shape ``(..., NDoF)``.
+
+        Returns:
+            ArrayT: Center of mass Jacobian of shape ``(..., 3, 6 + NDoF)``.
+        """
         math = self.math
         H = math.asarray(base_transform)
         _, momentum = self._base_momentum(H, math.as_vector(joint_positions))
@@ -264,7 +476,11 @@ class RBDAlgorithms(Generic[ArrayT]):
         return math.rotation(H) @ linear / self.get_total_mass()
 
     def get_total_mass(self) -> ArrayT:
-        """Total mass of the robot."""
+        """Compute the total mass of the robot.
+
+        Returns:
+            ArrayT: Sum of the masses of all the links.
+        """
         return self.model.get_total_mass()
 
     # --- Dynamics ---
@@ -277,10 +493,50 @@ class RBDAlgorithms(Generic[ArrayT]):
         joint_velocities: Any,
         g: Any,
     ) -> ArrayT:
-        """Generalized bias forces, via the Recursive Newton-Euler Algorithm.
+        r"""Compute the generalized bias forces.
 
-        Accelerations are zero in the active representation. A zero ``g`` yields the
-        Coriolis term, zero velocities yield the gravity term.
+        Implements the Recursive Newton-Euler Algorithm (RNEA) with zero generalized
+        accelerations, in :attr:`frame_velocity_representation`, and no external wrenches.
+        A zero ``g`` yields the Coriolis term, zero velocities yield the gravity term.
+
+        .. math::
+
+            h(q, \nu) = C(q, \nu) \nu + g(q)
+
+        The outward pass computes velocities, accelerations and forces of the bodies
+
+        .. math::
+
+            v_i &= X_i v_{p(i)} + S_i \dot{s}_i \\
+            a_i &= X_i a_{p(i)} + v_i \times S_i \dot{s}_i \\
+            f_i &= I_i a_i + v_i \times^* I_i v_i
+
+        starting from the base, where gravity enters as a fictitious acceleration
+
+        .. math::
+
+            v_0 = {}^B X_C \, v_B, \qquad
+            a_0 = - {}^B X_C \, {}^C \dot{X}_B \, v_0 - {}^B g
+
+        The inward pass projects the forces accumulated from the leaves
+
+        .. math::
+
+            f_{p(i)} \mathrel{+}= X_i^\top f_i, \qquad
+            h_i = S_i^\top f_i, \qquad h_B = {}^B X_C^\top f_0
+
+        Args:
+            base_transform: Homogeneous transform(s) from base to world frame of shape
+                ``(..., 4, 4)``.
+            joint_positions: Joint position vector(s) of shape ``(..., NDoF)``.
+            base_velocity: 6D base velocity vector(s) of shape ``(..., 6)`` in
+                :attr:`frame_velocity_representation`.
+            joint_velocities: Joint velocity vector(s) of shape ``(..., NDoF)``.
+            g: 6D gravity acceleration in world coordinates of shape ``(..., 6)``, e.g.
+                ``[0, 0, -9.80665, 0, 0, 0]``.
+
+        Returns:
+            ArrayT: Generalized bias forces of shape ``(..., 6 + NDoF)``.
         """
         math = self.math
         bodies = self.model.bodies
@@ -325,10 +581,64 @@ class RBDAlgorithms(Generic[ArrayT]):
         g: Any,
         external_wrenches: dict[str, Any] | None = None,
     ) -> ArrayT:
-        """Generalized accelerations, via the Articulated Body Algorithm.
+        r"""Compute the floating-base forward dynamics.
 
-        ``external_wrenches`` maps frame names to wrenches dual to the frame velocity in
-        the active representation. Uniform gravity only shifts the base acceleration.
+        Implements Featherstone's O(N) Articulated Body Algorithm (ABA). Uniform gravity only
+        shifts the base acceleration, hence it is added at the end.
+
+        Solves the equations of motion for the accelerations
+
+        .. math::
+
+            \dot{\nu} = M^{-1} \left( \begin{bmatrix} 0 \\ \tau \end{bmatrix}
+                + \sum_k J_k^\top f_k - h(q, \nu) \right)
+
+        The outward pass computes the velocities :math:`v_i` as in :meth:`rnea`, and
+
+        .. math::
+
+            c_i = v_i \times S_i \dot{s}_i, \qquad
+            p^A_i = v_i \times^* I_i v_i - f^{ext}_i, \qquad I^A_i = I_i
+
+        The inward pass accumulates the articulated inertias and bias forces
+
+        .. math::
+
+            U_i &= I^A_i S_i, \qquad D_i = S_i^\top U_i, \qquad u_i = \tau_i - S_i^\top p^A_i \\
+            I^a_i &= I^A_i - U_i D_i^{-1} U_i^\top, \qquad
+            p^a_i = p^A_i + I^a_i c_i + U_i D_i^{-1} u_i \\
+            I^A_{p(i)} &\mathrel{+}= X_i^\top I^a_i X_i, \qquad p^A_{p(i)} \mathrel{+}= X_i^\top p^a_i
+
+        The last outward pass computes the accelerations, from the one of the base
+
+        .. math::
+
+            a_0 &= - (I^A_0)^{-1} p^A_0, \qquad a'_i = X_i a_{p(i)} + c_i \\
+            \ddot{s}_i &= D_i^{-1} (u_i - U_i^\top a'_i), \qquad a_i = a'_i + S_i \ddot{s}_i
+
+        Gravity and the change of representation affect only the base
+
+        .. math::
+
+            \dot{v}_B = {}^C X_B (a_0 + {}^B g) + {}^C \dot{X}_B \, v_0
+
+        Args:
+            base_transform: Homogeneous transform(s) from base to world frame of shape
+                ``(..., 4, 4)``.
+            joint_positions: Joint position vector(s) of shape ``(..., NDoF)``.
+            base_velocity: 6D base velocity vector(s) of shape ``(..., 6)`` in
+                :attr:`frame_velocity_representation`.
+            joint_velocities: Joint velocity vector(s) of shape ``(..., NDoF)``.
+            joint_torques: Joint torque/force vector(s) of shape ``(..., NDoF)``.
+            g: 6D gravity acceleration in world coordinates of shape ``(..., 6)``, e.g.
+                ``[0, 0, -9.80665, 0, 0, 0]``.
+            external_wrenches (dict[str, Any] | None, optional): 6D wrench(es) of shape
+                ``(..., 6)`` keyed by link or frame name, dual to the frame velocity in
+                :attr:`frame_velocity_representation`.
+
+        Returns:
+            ArrayT: Generalized accelerations ``[base, joints]`` of shape ``(..., 6 + NDoF)``
+            in :attr:`frame_velocity_representation`.
         """
         math = self.math
         bodies = self.model.bodies

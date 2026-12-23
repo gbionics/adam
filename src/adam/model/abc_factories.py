@@ -70,7 +70,14 @@ class Joint:
     idx: int | None
 
     def _set_kinematics(self, H0: npt.ArrayLike, S: npt.ArrayLike) -> None:
-        """Precompute the constant terms of ``H(q)`` and of the motion transform ``X(q)``."""
+        r"""Precompute the constant terms of ``H(q)`` and of the motion transform ``X(q)``.
+
+        With :math:`\hat{S}` the 4x4 matrix form of the twist and :math:`S \times` the 6x6 one
+
+        .. math::
+
+            H(q) = H_0 \, e^{\hat{S} q}, \qquad X(q) = e^{-(S \times) q} \, X(H_0)^{-1}
+        """
         math = self.math
         twist, ad = math.twist_matrix(S), math.spatial_skew(S)
         X0 = math.adjoint_inverse(H0)
@@ -82,7 +89,15 @@ class Joint:
     def _exponential(
         self, terms: tuple[npt.ArrayLike, ...], q: npt.ArrayLike
     ) -> npt.ArrayLike:
-        """Closed-form exponential: Rodrigues' formula, or its linear prismatic limit."""
+        r"""Closed-form exponential: Rodrigues' formula, or its linear prismatic limit.
+
+        Since :math:`A^3 = -A` for revolute joints with a unit axis, and :math:`A^2 = 0` for
+        prismatic ones
+
+        .. math::
+
+            e^{A q} = 1 + \sin(q) A + (1 - \cos(q)) A^2, \qquad e^{A q} = 1 + q A
+        """
         constant, first, second = terms
         match self.type:
             case "fixed":
@@ -102,7 +117,12 @@ class Joint:
         return self._exponential(self._H_terms, q)
 
     def spatial_transform(self, q: npt.ArrayLike) -> npt.ArrayLike:
-        """Motion transform from the parent to the child frame."""
+        r"""Motion transform from the parent to the child frame.
+
+        .. math::
+
+            X(q) = {}^{child} X_{parent} = \mathrm{Ad}_{H(q)}^{-1}
+        """
         return self._exponential(self._X_terms, q)
 
     def origin_transform(self) -> npt.ArrayLike:
@@ -114,13 +134,25 @@ class Joint:
         return self._motion_subspace
 
     def moved(self, parent_transform: npt.ArrayLike) -> Joint:
-        """Copy of the joint seen from a frame rigidly attached to its parent."""
+        r"""Copy of the joint seen from a frame rigidly attached to its parent.
+
+        .. math::
+
+            H'(q) = {}^{A} H_{parent} \, H(q)
+        """
         joint = copy.copy(self)
         joint._set_kinematics(parent_transform @ self.origin_transform(), self._twist)
         return joint
 
     def reversed(self) -> Joint:
-        """Copy of the joint with parent and child swapped, used to re-root trees."""
+        r"""Copy of the joint with parent and child swapped, used to re-root trees.
+
+        ``axis`` and ``origin`` still describe the original joint.
+
+        .. math::
+
+            H(q)^{-1} = H_0^{-1} \, e^{\hat{S}' q}, \qquad S' = -\mathrm{Ad}_{H_0} S
+        """
         joint = copy.copy(self)
         joint.parent, joint.child = self.child, self.parent
         H0 = self.origin_transform()

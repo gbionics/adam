@@ -11,10 +11,14 @@ _LIN, _ANG = slice(0, 3), slice(3, 6)
 
 
 class SpatialMath(ArrayOps[ArrayT]):
-    """Spatial algebra on native backend arrays.
+    r"""Spatial algebra on native backend arrays.
 
     Spatial vectors are ordered ``[linear; angular]``. ``H`` denotes a homogeneous
     transform of shape ``(..., 4, 4)`` and ``v`` a twist of shape ``(..., 6)``.
+
+    In the formulas :math:`x^\wedge` is the skew-symmetric matrix of :math:`x`, twists are
+    :math:`(v, \omega)`, wrenches :math:`(f, \mu)`, and :math:`(R, p)` are the rotation and
+    translation of ``H``.
     """
 
     def __init__(self, dtype: Any = None) -> None:
@@ -43,7 +47,14 @@ class SpatialMath(ArrayOps[ArrayT]):
     # --- Rotations and homogeneous transforms ---
 
     def skew(self, x: ArrayT) -> ArrayT:
-        """Skew-symmetric matrix of a 3-vector."""
+        r"""Skew-symmetric matrix of a 3-vector.
+
+        .. math::
+
+            x^\wedge = \begin{bmatrix}
+                0 & -x_3 & x_2 \\ x_3 & 0 & -x_1 \\ -x_2 & x_1 & 0
+            \end{bmatrix}
+        """
         x0, x1, x2 = (self.item(x, i) for i in range(3))
         zero = 0.0 * x0
         return self.matrix([[zero, -x2, x1], [x2, zero, -x0], [-x1, x0, zero]])
@@ -71,11 +82,21 @@ class SpatialMath(ArrayOps[ArrayT]):
         return self.submatrix(H, _LIN, 3)
 
     def homogeneous(self, R: ArrayT, p: ArrayT) -> ArrayT:
-        """Homogeneous transform from a rotation and a translation."""
+        r"""Homogeneous transform from a rotation and a translation.
+
+        .. math::
+
+            H = \begin{bmatrix} R & p \\ 0 & 1 \end{bmatrix}
+        """
         return self.block([[R, self.column(p)], [self._bottom_row]])
 
     def homogeneous_inverse(self, H: ArrayT) -> ArrayT:
-        """Analytical inverse of a homogeneous transform."""
+        r"""Analytical inverse of a homogeneous transform.
+
+        .. math::
+
+            H^{-1} = \begin{bmatrix} R^\top & -R^\top p \\ 0 & 1 \end{bmatrix}
+        """
         R_T = self.mT(self.rotation(H))
         return self.homogeneous(R_T, -self.mxv(R_T, self.translation(H)))
 
@@ -84,7 +105,12 @@ class SpatialMath(ArrayOps[ArrayT]):
         return self.homogeneous(self.R_from_RPY(rpy), xyz)
 
     def twist_matrix(self, v: ArrayT) -> ArrayT:
-        """4x4 matrix form of a twist, whose exponential is a homogeneous transform."""
+        r"""4x4 matrix form of a twist, whose exponential is a homogeneous transform.
+
+        .. math::
+
+            \begin{bmatrix} \omega^\wedge & v \\ 0 & 0 \end{bmatrix}
+        """
         bottom_row = self.zeros(1, 4)
         return self.block(
             [[self.skew(self.angular(v)), self.column(self.linear(v))], [bottom_row]]
@@ -95,7 +121,14 @@ class SpatialMath(ArrayOps[ArrayT]):
     def spatial_inertia(
         self, inertia_matrix: ArrayT, mass: ArrayT, c: ArrayT, rpy: ArrayT
     ) -> ArrayT:
-        """6x6 inertia at the link origin.
+        r"""6x6 inertia at the link origin.
+
+        .. math::
+
+            \begin{bmatrix}
+                m 1_3 & -m c^\wedge \\
+                m c^\wedge & R I R^\top - m c^\wedge c^\wedge
+            \end{bmatrix}
 
         Args:
             inertia_matrix: 3x3 rotational inertia at the CoM, in the inertial frame.
@@ -110,7 +143,15 @@ class SpatialMath(ArrayOps[ArrayT]):
         return self.block([[self.sxm(mass, self.eye3), m_Sc_T], [m_Sc, rotational]])
 
     def spatial_cross(self, v: ArrayT, u: ArrayT) -> ArrayT:
-        """Motion cross product ``v x u``."""
+        r"""Motion cross product ``v x u``.
+
+        .. math::
+
+            \begin{bmatrix} v_1 \\ \omega_1 \end{bmatrix} \times
+            \begin{bmatrix} v_2 \\ \omega_2 \end{bmatrix} = \begin{bmatrix}
+                \omega_1 \times v_2 + v_1 \times \omega_2 \\ \omega_1 \times \omega_2
+            \end{bmatrix}
+        """
         w = self.angular(v)
         linear = self.cross(w, self.linear(u)) + self.cross(
             self.linear(v), self.angular(u)
@@ -118,7 +159,15 @@ class SpatialMath(ArrayOps[ArrayT]):
         return self.concatenate([linear, self.cross(w, self.angular(u))])
 
     def spatial_cross_star(self, v: ArrayT, f: ArrayT) -> ArrayT:
-        """Force cross product ``v x* f``."""
+        r"""Force cross product ``v x* f``.
+
+        .. math::
+
+            \begin{bmatrix} v \\ \omega \end{bmatrix} \times^*
+            \begin{bmatrix} f \\ \mu \end{bmatrix} = \begin{bmatrix}
+                \omega \times f \\ v \times f + \omega \times \mu
+            \end{bmatrix}
+        """
         w = self.angular(v)
         angular = self.cross(self.linear(v), self.linear(f)) + self.cross(
             w, self.angular(f)
@@ -126,7 +175,12 @@ class SpatialMath(ArrayOps[ArrayT]):
         return self.concatenate([self.cross(w, self.linear(f)), angular])
 
     def spatial_skew(self, v: ArrayT) -> ArrayT:
-        """6x6 matrix form of the motion cross product ``v x``."""
+        r"""6x6 matrix form of the motion cross product ``v x``.
+
+        .. math::
+
+            \begin{bmatrix} \omega^\wedge & v^\wedge \\ 0 & \omega^\wedge \end{bmatrix}
+        """
         W = self.skew(self.angular(v))
         return self.block([[W, self.skew(self.linear(v))], [self.zeros3x3, W]])
 
@@ -136,20 +190,41 @@ class SpatialMath(ArrayOps[ArrayT]):
         return self.block([[R, self.zeros3x3], [self.zeros3x3, R]])
 
     def spatial_transform(self, R: ArrayT, p: ArrayT) -> ArrayT:
-        """6x6 motion transform from a rotation and a translation."""
+        r"""6x6 motion transform from a rotation and a translation.
+
+        .. math::
+
+            X = \begin{bmatrix} R & p^\wedge R \\ 0 & R \end{bmatrix}
+        """
         return self.block([[R, self.skew(p) @ R], [self.zeros3x3, R]])
 
     def adjoint(self, H: ArrayT) -> ArrayT:
-        """Motion transform associated with ``H`` (inertial-fixed representation)."""
+        r"""Motion transform associated with ``H`` (inertial-fixed representation).
+
+        .. math::
+
+            X(H) = \begin{bmatrix} R & p^\wedge R \\ 0 & R \end{bmatrix}
+        """
         return self.spatial_transform(self.rotation(H), self.translation(H))
 
     def adjoint_inverse(self, H: ArrayT) -> ArrayT:
-        """Inverse of :meth:`adjoint`."""
+        r"""Inverse of :meth:`adjoint`.
+
+        .. math::
+
+            X(H)^{-1} = X(H^{-1})
+                = \begin{bmatrix} R^\top & -R^\top p^\wedge \\ 0 & R^\top \end{bmatrix}
+        """
         R_T = self.mT(self.rotation(H))
         return self.spatial_transform(R_T, -self.mxv(R_T, self.translation(H)))
 
     def adjoint_derivative(self, H: ArrayT, v: ArrayT) -> ArrayT:
-        """Time derivative of :meth:`adjoint` for the inertial-fixed twist ``v``."""
+        r"""Time derivative of :meth:`adjoint` for the inertial-fixed twist ``v``.
+
+        .. math::
+
+            \dot{X} = \begin{bmatrix} \omega^\wedge & v^\wedge \\ 0 & \omega^\wedge \end{bmatrix} X
+        """
         return self.spatial_skew(v) @ self.adjoint(H)
 
     def adjoint_mixed(self, H: ArrayT) -> ArrayT:
@@ -161,7 +236,12 @@ class SpatialMath(ArrayOps[ArrayT]):
         return self._block_diagonal(self.mT(self.rotation(H)))
 
     def adjoint_mixed_derivative(self, H: ArrayT, v: ArrayT) -> ArrayT:
-        """Time derivative of :meth:`adjoint_mixed` for the mixed twist ``v``."""
+        r"""Time derivative of :meth:`adjoint_mixed` for the mixed twist ``v``.
+
+        .. math::
+
+            \dot{X} = \begin{bmatrix} \omega^\wedge R & 0 \\ 0 & \omega^\wedge R \end{bmatrix}
+        """
         return self._block_diagonal(self.skew(self.angular(v)) @ self.rotation(H))
 
     def adjoint_body(self, H: ArrayT) -> ArrayT:
