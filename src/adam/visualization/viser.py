@@ -16,6 +16,7 @@ try:
 except ImportError:  # pragma: no cover - optional dependency
     viser = None
 
+from adam.core.array_ops import to_numpy as _to_numpy
 from adam.model.abc_factories import Pose
 from adam.model.kindyn_mixin import KinDynFactoryMixin
 from adam.model.visuals import (
@@ -28,18 +29,6 @@ from adam.model.visuals import (
 )
 
 _IDENTITY_WXYZ = R.identity().as_quat(scalar_first=True)
-
-
-def _to_numpy(value: Any) -> np.ndarray:
-    if hasattr(value, "array"):
-        value = value.array
-    if hasattr(value, "detach"):
-        value = value.detach()
-    if hasattr(value, "cpu"):
-        value = value.cpu()
-    if hasattr(value, "full"):
-        value = value.full()
-    return np.asarray(value, dtype=float)
 
 
 def _transform_to_viser(transform: Any) -> tuple[np.ndarray, np.ndarray]:

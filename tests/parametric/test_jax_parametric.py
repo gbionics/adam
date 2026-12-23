@@ -1,8 +1,11 @@
 import numpy as np
 import pytest
 from conftest import RobotCfg, State
+from jax import config
 
 from adam.parametric.jax import KinDynComputationsParametric
+
+config.update("jax_enable_x64", True)
 
 
 @pytest.fixture(scope="module")

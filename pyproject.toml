@@ -28,23 +28,22 @@ keywords = [
 dependencies = [
   "numpy>=1.20",
   "scipy",
-  "casadi>=3.6",
+  "casadi>=3.8.2",
   "prettytable",
   "urdfdom-py",
-  "array-api-compat",
 ]
 
 [project.optional-dependencies]
 jax = ["jax", "jaxlib"]
-casadi = ["casadi", "liecasadi"]
-pytorch = ["torch", "jax", "jaxlib"]
+casadi = ["casadi>=3.8.2", "liecasadi"]
+pytorch = ["torch"]
 mujoco = ["mujoco"]
 usd = ["usd-core", "trimesh"]
 visualization = ["viser", "trimesh"]
 test = [
   "jax",
   "jaxlib",
-  "casadi",
+  "casadi>=3.8.2",
   "torch",
   "viser",
   "trimesh",
@@ -59,7 +58,7 @@ test = [
   "liecasadi",
 ]
 conversion = ["idyntree"]
-all = ["jax", "jaxlib", "casadi>=3.6", "torch", "viser", "trimesh"]
+all = ["jax", "jaxlib", "casadi>=3.8.2", "torch", "viser", "trimesh"]
 
 [project.urls]
 "Documentation" = "https://adam-robotics.readthedocs.io/en/latest/"
@@ -80,6 +79,7 @@ exclude = ["tests*", "docs*", "examples*"]
 
 [tool.black]
 line-length = 88
+target-version = ["py310"]
 
 [tool.ruff]
 line-length = 88

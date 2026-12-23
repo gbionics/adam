@@ -50,7 +50,11 @@ class StdLink(Link):
             math=self.math,
         )
         mass = self.math.asarray(inertial.mass)
-        pose = Pose.build(inertial.origin.xyz, inertial.origin.rpy, self.math)
+        pose = (
+            Pose.zero(self.math)
+            if inertial.origin is None
+            else Pose.build(inertial.origin.xyz, inertial.origin.rpy, self.math)
+        )
         return Inertial(mass=mass, inertia=inertia, origin=pose)
 
     def spatial_inertia(self) -> npt.ArrayLike:

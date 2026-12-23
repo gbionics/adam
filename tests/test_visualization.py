@@ -1017,9 +1017,7 @@ def test_usd_factory_imports_capsule_visuals_and_visualizer_renders_mesh(fake_vi
 
     assert isinstance(visual.origin, Pose)
     assert isinstance(visual.geometry, EmbeddedMeshVisualGeometry)
-    assert np.asarray(visual.origin.xyz.array, dtype=float) == pytest.approx(
-        [0.2, 0.0, 0.3]
-    )
+    assert np.asarray(visual.origin.xyz, dtype=float) == pytest.approx([0.2, 0.0, 0.3])
     assert visual.geometry.vertices.shape[0] > 0
     assert visual.geometry.faces.shape[0] > 0
 
@@ -1062,9 +1060,7 @@ def test_usd_factory_imports_instance_proxy_mesh_visuals(fake_viser):
 
     assert isinstance(visual.origin, Pose)
     assert isinstance(visual.geometry, EmbeddedMeshVisualGeometry)
-    assert np.asarray(visual.origin.xyz.array, dtype=float) == pytest.approx(
-        [0.1, 0.0, 0.2]
-    )
+    assert np.asarray(visual.origin.xyz, dtype=float) == pytest.approx([0.1, 0.0, 0.2])
 
     visualizer = Visualizer()
     visualizer.add_model(kindyn, root_name="/usd_instance")

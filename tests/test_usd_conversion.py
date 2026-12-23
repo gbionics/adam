@@ -99,14 +99,14 @@ def test_model_to_usd_preserves_rotated_inertial_frame(tmp_path):
     usd_link = model_usd.links["base"]
 
     np.testing.assert_allclose(
-        usd_link.inertial.origin.xyz.array,
-        original_link.inertial.origin.xyz.array,
+        usd_link.inertial.origin.xyz,
+        original_link.inertial.origin.xyz,
         atol=1e-6,
         rtol=1e-6,
     )
     np.testing.assert_allclose(
-        usd_link.spatial_inertia().array,
-        original_link.spatial_inertia().array,
+        usd_link.spatial_inertia(),
+        original_link.spatial_inertia(),
         atol=1e-6,
         rtol=1e-6,
     )

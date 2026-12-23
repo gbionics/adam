@@ -23,24 +23,22 @@ class URDFParametricModelFactory(ModelFactory):
         links_name_list: list,
         length_multiplier,
         densities,
+        *,
+        urdf_desc=None,
+        resource_roots=None,
     ):
         self.math = math
-        self.resource_roots = URDFModelFactory._infer_resource_roots(path)
-        xml_string = get_xml_string(path)
         self.links_name_list = links_name_list
-
-        # Read URDF, but before passing it to urdf_parser_py get rid of all sensor tags
-        # sensor tags are valid elements of URDF (see ),
-        # but they are ignored by urdf_parser_py, that complains every time it sees one.
-        # As there is nothing to be fixed in the used models, and it is not useful
-        # to have a useless and noisy warning, let's remove before hands all the sensor elements,
-        # that anyhow are not parser by urdf_parser_py or adam
-        # See https://github.com/ami-iit/ADAM/issues/59
-        xml_string_without_sensors_tags = urdf_remove_sensors_tags(xml_string)
-
-        self.urdf_desc = urdf_parser_py.urdf.URDF.from_xml_string(
-            xml_string_without_sensors_tags
-        )
+        if urdf_desc is None:
+            self.resource_roots = URDFModelFactory._infer_resource_roots(path)
+            xml_string = get_xml_string(path)
+            xml_string_without_sensors_tags = urdf_remove_sensors_tags(xml_string)
+            self.urdf_desc = urdf_parser_py.urdf.URDF.from_xml_string(
+                xml_string_without_sensors_tags
+            )
+        else:
+            self.urdf_desc = urdf_desc
+            self.resource_roots = resource_roots
         self.name = self.urdf_desc.name
         self.length_multiplier = length_multiplier
         self.densities = densities

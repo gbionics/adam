@@ -5,6 +5,7 @@ from enum import Enum
 import numpy.typing as npt
 import urdf_parser_py.urdf
 
+from adam.core.array_ops import to_scalar
 from adam.core.spatial_math import SpatialMath
 from adam.model import Link
 from adam.model.abc_factories import Inertia, Inertial, Pose
@@ -41,8 +42,8 @@ class ParametricLink(Link):
         self.name = link.name
         self.length_multiplier = length_multiplier
         self.densities = densities
-        self.original_visual = copy.deepcopy(link.visual)
-        self.visuals = []
+        self.original_visual = link.visual
+        self._visuals = None
         self.geometry_type, self.visual_data = self.get_geometry(self.original_visual)
         original_volume, _ = self.compute_volume(length_multiplier=1.0)
         self.original_density = link.inertial.mass / original_volume
@@ -50,16 +51,23 @@ class ParametricLink(Link):
         self.volume, self.visual_data_new = self.compute_volume(
             length_multiplier=self.length_multiplier
         )
-        self.mass = self.compute_mass()
-        # Ensure mass is an ArrayLike for backend math operations
-        self.mass = self.math.factory.asarray(self.mass)
+        self.mass = self.math.asarray(self.compute_mass())
         inertia_parametric = self.compute_inertia_parametric()
         origin = self.modify_origin()
         self.inertial = Inertial(
             mass=self.mass, inertia=inertia_parametric, origin=origin
         )
-        self.collisions = copy.deepcopy(link.collisions)
-        self.update_visuals()
+        self.collisions = list(link.collisions)
+
+    @property
+    def visuals(self):
+        if self._visuals is None:
+            self.update_visuals()
+        return self._visuals
+
+    @visuals.setter
+    def visuals(self, value) -> None:
+        self._visuals = value
 
     def get_principal_length(self):
         """Method computing the principal link length, i.e. the dimension in which the kinematic chain grows"""
@@ -195,7 +203,7 @@ class ParametricLink(Link):
             # convert to Pose to ensure ArrayLike semantics for math operations
             return Pose.build(origin.xyz, origin.rpy, self.math)
 
-        xyz = copy.deepcopy(origin.xyz)
+        xyz = list(origin.xyz)
         v_o = xyz[2]
         length = self.get_principal_length_parametric()
         if v_o < 0:
@@ -212,8 +220,7 @@ class ParametricLink(Link):
         Formulas retrieved from https://en.wikipedia.org/wiki/List_of_moments_of_inertia
         """
         xyz_rpy = [*self.original_visual.origin.xyz, *self.original_visual.origin.rpy]
-        # mass = self.mass.array if hasattr(self.mass, "array") else self.mass
-        mass = self.mass.array
+        mass = self.mass
         if self.geometry_type == Geometry.BOX:
             coeff_x = (self.visual_data_new[1] ** 2 + self.visual_data_new[2] ** 2) / 12
             coeff_y = (self.visual_data_new[0] ** 2 + self.visual_data_new[2] ** 2) / 12
@@ -242,13 +249,12 @@ class ParametricLink(Link):
             # Default to zeros if geometry is unknown
             ixx, iyy, izz = 0.0, 0.0, 0.0
         iyz, ixz, ixy = 0.0, 0.0, 0.0
-        # make the components ArrayLike
-        ixx = self.math.asarray(ixx).array
-        iyy = self.math.asarray(iyy).array
-        izz = self.math.asarray(izz).array
-        ixy = self.math.asarray(ixy).array
-        ixz = self.math.asarray(ixz).array
-        iyz = self.math.asarray(iyz).array
+        ixx = self.math.asarray(ixx)
+        iyy = self.math.asarray(iyy)
+        izz = self.math.asarray(izz)
+        ixy = self.math.asarray(ixy)
+        ixz = self.math.asarray(ixz)
+        iyz = self.math.asarray(iyz)
 
         return Inertia.build(
             ixx=ixx, ixy=ixy, ixz=ixz, iyy=iyy, iyz=iyz, izz=izz, math=self.math
@@ -264,7 +270,7 @@ class ParametricLink(Link):
         mass = self.mass
         xyz = self.inertial.origin.xyz
         rpy = self.inertial.origin.rpy
-        return self.math.spatial_inertia_with_parameters(inertia_matrix, mass, xyz, rpy)
+        return self.math.spatial_inertia(inertia_matrix, mass, xyz, rpy)
 
     def homogeneous(self) -> npt.ArrayLike:
         """
@@ -280,16 +286,18 @@ class ParametricLink(Link):
 
     def update_visuals(self):
         visual = copy.deepcopy(self.original_visual)
-        origin_z = self.inertial.origin.xyz[2]
-        if hasattr(origin_z, "array"):
-            origin_z = origin_z.array
-        origin_z = float(origin_z)
-        if self.geometry_type == Geometry.BOX:
-            visual.geometry.size = self.visual_data_new
-            visual.origin.xyz[2] = origin_z
-        elif self.geometry_type == Geometry.CYLINDER:
-            visual.geometry.length = self.visual_data_new[0]
-            visual.origin.xyz[2] = origin_z
-        elif self.geometry_type == Geometry.SPHERE:
-            visual.geometry.radius = self.visual_data_new
-        self.visuals = [normalize_urdf_visual(visual, math=self.math)]
+        try:
+            origin_z = to_scalar(self.inertial.origin.xyz[2])
+            if self.geometry_type == Geometry.BOX:
+                visual.geometry.size = [to_scalar(v) for v in self.visual_data_new]
+                visual.origin.xyz[2] = origin_z
+            elif self.geometry_type == Geometry.CYLINDER:
+                visual.geometry.length = to_scalar(self.visual_data_new[0])
+                visual.origin.xyz[2] = origin_z
+            elif self.geometry_type == Geometry.SPHERE:
+                visual.geometry.radius = to_scalar(self.visual_data_new)
+        except (TypeError, ValueError, RuntimeError):
+            # Symbolic (CasADi SX/MX) or traced (JAX) parameters cannot be materialized as numeric visuals.
+            self._visuals = []
+            return
+        self._visuals = [normalize_urdf_visual(visual, math=self.math)]

@@ -8,6 +8,7 @@ from typing import Any, Optional, TYPE_CHECKING
 import numpy as np
 from scipy.spatial.transform import Rotation as R
 
+from adam.core.array_ops import to_scalar
 from adam.core.spatial_math import SpatialMath
 from adam.model.abc_factories import Limits, ModelFactory
 from adam.model.std_factories.std_joint import StdJoint
@@ -600,7 +601,7 @@ class USDModelFactory(ModelFactory):
             link
             for link in self._links
             if (
-                float(link.inertial.mass.array) != 0.0
+                to_scalar(link.inertial.mass) != 0.0
                 or link.name in self._child_map.keys()
                 or self._has_non_fixed_joint(link.name)
             )
@@ -610,7 +611,7 @@ class USDModelFactory(ModelFactory):
         body_frames = [
             link
             for link in self._links
-            if float(link.inertial.mass.array) == 0.0
+            if to_scalar(link.inertial.mass) == 0.0
             and link.name not in self._child_map.keys()
             and not self._has_non_fixed_joint(link.name)
         ]

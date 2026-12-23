@@ -1,8 +1,15 @@
+from __future__ import annotations
+
+import copy
 import dataclasses
+import logging
 import pathlib
+from typing import Any
 
 from adam.model.abc_factories import Joint, Link, ModelFactory
-from adam.model.tree import Tree
+from adam.model.tree import Tree, TreeData
+
+logger = logging.getLogger(__name__)
 
 
 @dataclasses.dataclass(frozen=True, slots=True)
@@ -17,6 +24,11 @@ class Model:
     tree: Tree
     NDoF: int
     actuated_joints: list[str]
+
+    @property
+    def data(self) -> TreeData:
+        """Precomputed topology and inertia data owned by :attr:`tree`."""
+        return self.tree.data
 
     @property
     def N(self) -> int:
@@ -45,7 +57,8 @@ class Model:
             Model: the model describing the robot
         """
 
-        joints_list = factory.get_joints()
+        # Factories (e.g. MuJoCo/USD) may cache joints: copy and reset idx so models do not share state.
+        joints_list = [copy.copy(joint) for joint in factory.get_joints()]
         links_list = factory.get_links()
         frames_list = factory.get_frames()
 
@@ -65,29 +78,26 @@ class Model:
             joints_name_list = [
                 joint.name for joint in joints_list if joint.type != "fixed"
             ]
-            print(
-                f"joints_name_list is None. Setting it to the list of all the joints that are not fixed: {joints_name_list}"
+            logger.debug(
+                "joints_name_list is None. Setting it to the list of all the joints that are not fixed: %s",
+                joints_name_list,
             )
 
-        # check if the joints in the list are in the model
-        for joint_str in joints_name_list:
-            if joint_str not in [joint.name for joint in joints_list]:
+        joints_by_name = {joint.name: joint for joint in joints_list}
+        for joint in joints_list:
+            joint.idx = None
+        for idx, joint_str in enumerate(joints_name_list):
+            joint = joints_by_name.get(joint_str)
+            if joint is None:
                 raise ValueError(
                     f"{joint_str} is not in the robot model. Check the joints_name_list"
                 )
+            joint.idx = idx
 
-        # set idx to the actuated joints
-        for [idx, joint_str] in enumerate(joints_name_list):
-            for joint in joints_list:
-                if joint.name == joint_str:
-                    joint.idx = idx
+        tree = Tree.build_tree(
+            links=links_list, joints=joints_list, root_link=root_link
+        )
 
-        tree = Tree.build_tree(links=links_list, joints=joints_list)
-
-        if root_link is not None and root_link != tree.root:
-            tree = tree.reroot(root_link)
-
-        # generate some useful dict
         joints: dict[str, Joint] = {joint.name: joint for joint in joints_list}
         links: dict[str, Link] = {link.name: link for link in links_list}
         frames: dict[str, Link] = {frame.name: frame for frame in frames_list}
@@ -102,48 +112,86 @@ class Model:
             actuated_joints=joints_name_list,
         )
 
+    def _incoming_joint(self, name: str) -> Joint | None:
+        node = self.tree.graph.get(name)
+        if node is not None:
+            return node.parent_arc
+        if name in self.frames:
+            return next((j for j in self.joints.values() if j.child == name), None)
+        return None
+
     def get_joints_chain(self, root: str, target: str) -> list[Joint]:
-        """generate the joints chains from a link to a link
+        """Generate the ordered joint chain from ``root`` to ``target``.
+
+        Respects reversed joints when the model tree has been re-rooted.
 
         Args:
-            root (str): the starting link
-            target (str): the target link
+            root (str): Starting link name.
+            target (str): Target link or frame name.
 
         Returns:
-            list[Joint]: the list of the joints
-        """
+            list[Joint]: Joints ordered from ``root`` to ``target``.
 
-        if target not in list(self.links) and target not in list(self.frames):
-            raise ValueError(f"{target} is not not in the robot model.")
+        Raises:
+            ValueError: If ``target`` is not in the model or no path exists from ``root``.
+        """
+        if target not in self.links and target not in self.frames:
+            raise ValueError(f"{target} is not in the robot model.")
 
         if target == root:
             return []
-        chain = []
-        current_node = [
-            joint for joint in self.joints.values() if joint.child == target
-        ][0]
 
-        chain.insert(0, current_node)
-        while current_node.parent != root:
-            current_node = [
-                joint
-                for joint in self.joints.values()
-                if joint.child == current_node.parent
-            ][0]
-            chain.insert(0, current_node)
-        return chain
+        chain_reversed: list[Joint] = []
+        current = target
+        while current != root:
+            joint = self._incoming_joint(current)
+            if joint is None:
+                raise ValueError(f"Unable to find a chain from {root} to {target}.")
+            chain_reversed.append(joint)
+            current = joint.parent
 
-    def get_total_mass(self) -> float:
-        """total mass of the robot
+        chain_reversed.reverse()
+        return chain_reversed
+
+    def get_frame_attachment(self, frame: str) -> tuple[str, tuple[Joint, ...]]:
+        """Return ``(host_link, fixed_chain)`` attaching ``frame`` to a link in ``self.tree``.
+
+        When ``frame`` is itself a link in ``self.tree``, ``fixed_chain`` is empty.
+
+        Args:
+            frame (str): Link or frame name.
 
         Returns:
-            float: the total mass of the robot
+            tuple[str, tuple[Joint, ...]]: Host tree link name and ordered joints from host to ``frame``.
+
+        Raises:
+            ValueError: If ``frame`` is not in the model or is disconnected from the tree.
         """
-        mass = 0.0
-        for item in self.links:
-            link = self.links[item]
-            mass += link.inertial.mass.array
-        return mass
+        if frame in self.tree.graph:
+            return frame, ()
+        if frame not in self.frames:
+            raise ValueError(f"{frame} is not in the robot model.")
+
+        chain_reversed: list[Joint] = []
+        current = frame
+        while current not in self.tree.graph:
+            joint = self._incoming_joint(current)
+            if joint is None:
+                raise ValueError(
+                    f"Unable to find a host link in the tree for frame {frame!r}."
+                )
+            chain_reversed.append(joint)
+            current = joint.parent
+
+        return current, tuple(reversed(chain_reversed))
+
+    def get_total_mass(self) -> Any:
+        """Return the precomputed total mass of the robot.
+
+        Returns:
+            Any: Total mass scalar in the model's backend representation.
+        """
+        return self.tree.data.total_mass
 
     def print_table(self):
         """print the table that describes the connectivity between the elements.

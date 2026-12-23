@@ -238,3 +238,93 @@ def test_aba(setup_test):
     )
     residual_fun = (M @ adam_qdd_fun + h - full_tau).full().flatten()
     assert residual_fun == pytest.approx(0.0, abs=1e-4)
+
+
+def test_mx_direct_and_fun(setup_test):
+    """Verify CasADi 3.8.2 MX direct calls, MX *_fun(), and Function.transform()."""
+    adam_kin_dyn, robot_cfg, state = setup_test
+    ndof = adam_kin_dyn.NDoF
+
+    H_mx = cs.MX.sym("H", 4, 4)
+    s_mx = cs.MX.sym("s", ndof)
+    vb_mx = cs.MX.sym("v_b", 6)
+    sd_mx = cs.MX.sym("s_dot", ndof)
+    tau_mx = cs.MX.sym("tau", ndof)
+
+    # Direct MX calls return native cs.MX expressions
+    fk_expr = adam_kin_dyn.forward_kinematics("l_sole", H_mx, s_mx)
+    M_expr = adam_kin_dyn.mass_matrix(H_mx, s_mx)
+    h_expr = adam_kin_dyn.bias_force(H_mx, s_mx, vb_mx, sd_mx)
+    aba_expr = adam_kin_dyn.aba(H_mx, s_mx, vb_mx, sd_mx, tau_mx)
+    assert isinstance(fk_expr, cs.MX)
+    assert isinstance(M_expr, cs.MX)
+    assert isinstance(h_expr, cs.MX)
+    assert isinstance(aba_expr, cs.MX)
+
+    # MX *_fun() with default Function.transform matches SX *_fun() and preserves input sparsities
+    f_fk_mx = adam_kin_dyn.forward_kinematics_fun("l_sole", symbolic_type=cs.MX)
+    f_M_mx = adam_kin_dyn.mass_matrix_fun(symbolic_type=cs.MX)
+    f_h_mx = adam_kin_dyn.bias_force_fun(symbolic_type=cs.MX)
+    f_aba_mx = adam_kin_dyn.aba_fun(symbolic_type=cs.MX)
+
+    assert f_fk_mx.nnz_in(0) == 16 and f_fk_mx.nnz_in(1) == ndof
+    assert f_M_mx.nnz_in(0) == 16 and f_M_mx.nnz_in(1) == ndof
+
+    torques = np.zeros(ndof)
+    assert cs.DM(
+        f_fk_mx(state.H, state.joints_pos)
+    ) - robot_cfg.idyn_function_values.forward_kinematics == pytest.approx(
+        0.0, abs=1e-5
+    )
+    assert cs.DM(
+        f_M_mx(state.H, state.joints_pos)
+    ) - robot_cfg.idyn_function_values.mass_matrix == pytest.approx(0.0, abs=1e-5)
+    assert cs.DM(
+        f_h_mx(state.H, state.joints_pos, state.base_vel, state.joints_vel)
+    ) - robot_cfg.idyn_function_values.bias_force == pytest.approx(0.0, abs=1e-4)
+
+    qdd_sx = cs.DM(
+        adam_kin_dyn.aba_fun()(
+            state.H, state.joints_pos, state.base_vel, state.joints_vel, torques
+        )
+    )
+    qdd_mx = cs.DM(
+        f_aba_mx(state.H, state.joints_pos, state.base_vel, state.joints_vel, torques)
+    )
+    assert qdd_mx - qdd_sx == pytest.approx(0.0, abs=1e-5)
+
+
+def test_python_sequence_of_symbolic_scalars():
+    """Verify CasadiOps.as_vector/as_matrix accept Python lists of symbolic scalars."""
+    urdf = """
+    <robot name="two_dof">
+      <link name="base"/>
+      <link name="l1"/>
+      <link name="l2"/>
+      <joint name="j1" type="revolute">
+        <parent link="base"/><child link="l1"/>
+        <origin xyz="0 0 0.1" rpy="0 0 0"/><axis xyz="0 0 1"/>
+      </joint>
+      <joint name="j2" type="revolute">
+        <parent link="l1"/><child link="l2"/>
+        <origin xyz="0.2 0 0" rpy="0 0 0"/><axis xyz="0 1 0"/>
+      </joint>
+    </robot>
+    """
+    kd = KinDynComputations.from_urdf(urdf, ["j1", "j2"])
+    q1 = cs.SX.sym("q1")
+    q2 = cs.SX.sym("q2")
+    px = cs.SX.sym("px")
+    H_list = [
+        [1.0, 0.0, 0.0, px],
+        [0.0, 1.0, 0.0, 0.0],
+        [0.0, 0.0, 1.0, 0.0],
+        [0.0, 0.0, 0.0, 1.0],
+    ]
+    fk_expr = kd.forward_kinematics("l2", H_list, [q1, q2])
+    fn = cs.Function("fk_seq", [px, q1, q2], [fk_expr])
+    expected = kd.forward_kinematics_fun("l2")(
+        np.array([[1, 0, 0, 0.5], [0, 1, 0, 0], [0, 0, 1, 0], [0, 0, 0, 1.0]]),
+        [0.3, -0.4],
+    )
+    assert cs.DM(fn(0.5, 0.3, -0.4)) - expected == pytest.approx(0.0, abs=1e-9)

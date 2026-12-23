@@ -60,12 +60,16 @@ jobs:
     - name: Test with pytest [Ubuntu]
       shell: bash -l {0}
       if: contains(matrix.os, 'ubuntu')
+      env:
+        XLA_PYTHON_CLIENT_PREALLOCATE: "false"
       run: |
           pytest
 
     - name: Test with pytest [macOS]
       shell: bash -l {0}
       if: contains(matrix.os, 'macos')
+      env:
+        XLA_PYTHON_CLIENT_PREALLOCATE: "false"
       run: |
           pytest --ignore=tests/test_usd.py --ignore=tests/test_usd_conversion.py
 
@@ -74,6 +78,6 @@ jobs:
       if: contains(matrix.os, 'windows')
       run: |
           # Skip additional dependencies not available on Windows
-          pytest -v --ignore-glob=*Jax* --ignore-glob=*pytorch*
+          pytest -v --ignore-glob=*jax* --ignore-glob=*pytorch*
 
 

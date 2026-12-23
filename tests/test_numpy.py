@@ -158,3 +158,153 @@ def test_aba(setup_test):
     residual = M @ adam_qdd + h - full_tau - generalized_external_wrenches
 
     assert residual == pytest.approx(0.0, abs=1e-4)
+
+
+def test_tree_reversed(setup_test):
+    adam_kin_dyn, _, _ = setup_test
+    tree = adam_kin_dyn.rbdalgos.model.tree
+    forward_names = [node.name for node in tree]
+    reverse_names = [node.name for node in reversed(tree)]
+    assert reverse_names == list(reversed(forward_names))
+
+
+def test_massless_model_com_without_warning():
+    import warnings
+
+    urdf = """
+    <robot name="visual_only">
+      <link name="base"/>
+      <link name="tip"/>
+      <joint name="j1" type="revolute">
+        <parent link="base"/>
+        <child link="tip"/>
+        <origin xyz="0 0 1" rpy="0 0 0"/>
+        <axis xyz="0 0 1"/>
+      </joint>
+    </robot>
+    """
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", RuntimeWarning)
+        kd = KinDynComputations.from_urdf(urdf, joints_name_list=["j1"])
+        com = kd.CoM_position(np.eye(4), np.array([0.0]))
+        J_com = kd.CoM_jacobian(np.eye(4), np.array([0.0]))
+    np.testing.assert_allclose(com, np.zeros(3))
+    np.testing.assert_allclose(J_com, np.zeros((3, 7)))
+
+
+def test_to_numpy_singledispatch_across_backends():
+    import casadi as cs
+    import torch
+
+    import adam.casadi  # noqa: F401
+    import adam.pytorch  # noqa: F401
+    from adam.casadi.casadi_like import CasadiOps
+    from adam.core.array_ops import to_numpy
+
+    np.testing.assert_allclose(to_numpy(torch.tensor([1.0, 2.0])), [1.0, 2.0])
+    np.testing.assert_allclose(to_numpy(cs.DM([3.0, 4.0])).ravel(), [3.0, 4.0])
+    np.testing.assert_allclose(to_numpy(cs.SX([5.0, 6.0])).ravel(), [5.0, 6.0])
+    np.testing.assert_allclose(to_numpy(cs.MX([7.0, 8.0])).ravel(), [7.0, 8.0])
+    vec = CasadiOps().as_vector([1.5, 2.5, 3.5])
+    assert to_numpy(vec).shape == (3,)
+    np.testing.assert_allclose(to_numpy(vec), [1.5, 2.5, 3.5])
+
+    class _FakeCudaGradArray:
+        def __init__(self, arr):
+            self._arr = arr
+            self.detached = False
+            self.moved_to_cpu = False
+
+        def detach(self):
+            self.detached = True
+            return self
+
+        def cpu(self):
+            self.moved_to_cpu = True
+            return self
+
+        def numpy(self):
+            assert self.detached and self.moved_to_cpu
+            return self._arr
+
+    fake = _FakeCudaGradArray(np.array([9.0, 10.0]))
+    np.testing.assert_allclose(to_numpy(fake), [9.0, 10.0])
+
+
+def test_rotated_prismatic_joint_matches_idyntree():
+    import idyntree.bindings as idyn
+
+    from adam.core.constants import Representations
+
+    urdf = """
+    <robot name="rotated_prismatic">
+      <link name="base">
+        <inertial>
+          <mass value="2.0"/>
+          <inertia ixx="0.1" ixy="0" ixz="0" iyy="0.2" iyz="0" izz="0.3"/>
+        </inertial>
+      </link>
+      <link name="slider">
+        <inertial>
+          <mass value="1.5"/>
+          <inertia ixx="0.05" ixy="0" ixz="0" iyy="0.06" iyz="0" izz="0.07"/>
+        </inertial>
+      </link>
+      <joint name="j_slide" type="prismatic">
+        <parent link="base"/>
+        <child link="slider"/>
+        <origin xyz="0.1 0.2 0.3" rpy="0.4 0.5 0.6"/>
+        <axis xyz="0 0 1"/>
+        <limit lower="-1.0" upper="1.0" effort="50.0" velocity="2.0"/>
+      </joint>
+    </robot>
+    """
+    kd = KinDynComputations.from_urdf(urdf, ["j_slide"])
+    kd.set_frame_velocity_representation(Representations.MIXED_REPRESENTATION)
+
+    ml = idyn.ModelLoader()
+    assert ml.loadModelFromString(urdf)
+    ikd = idyn.KinDynComputations()
+    assert ikd.loadRobotModel(ml.model())
+    ikd.setFrameVelocityRepresentation(idyn.MIXED_REPRESENTATION)
+
+    q = np.array([0.45])
+    qd = np.array([-0.3])
+    s = idyn.VectorDynSize(1)
+    s[0] = q[0]
+    ds = idyn.VectorDynSize(1)
+    ds[0] = qd[0]
+    g = idyn.Vector3()
+    g[0], g[1], g[2] = 0.0, 0.0, -9.80665
+    assert ikd.setRobotState(idyn.Transform.Identity(), s, idyn.Twist.Zero(), ds, g)
+
+    fk = kd.forward_kinematics("slider", np.eye(4), q)
+    fk_idyn = ikd.getWorldTransform("slider").asHomogeneousTransform().toNumPy()
+    np.testing.assert_allclose(fk, fk_idyn, atol=1e-7)
+
+    J_idyn = idyn.MatrixDynSize(6, 7)
+    assert ikd.getFrameFreeFloatingJacobian("slider", J_idyn)
+    np.testing.assert_allclose(
+        kd.jacobian("slider", np.eye(4), q), J_idyn.toNumPy(), atol=1e-7
+    )
+
+    M_idyn = idyn.MatrixDynSize(7, 7)
+    assert ikd.getFreeFloatingMassMatrix(M_idyn)
+    np.testing.assert_allclose(
+        kd.mass_matrix(np.eye(4), q), M_idyn.toNumPy(), atol=1e-7
+    )
+
+    h_idyn = idyn.FreeFloatingGeneralizedTorques(ml.model())
+    assert ikd.generalizedBiasForces(h_idyn)
+    h_ref = np.concatenate(
+        [h_idyn.baseWrench().toNumPy(), h_idyn.jointTorques().toNumPy()]
+    )
+    np.testing.assert_allclose(
+        kd.bias_force(np.eye(4), q, np.zeros(6), qd), h_ref, atol=1e-7
+    )
+
+    # Verify batched prismatic transforms match unbatched
+    H_batch = np.broadcast_to(np.eye(4), (2, 4, 4)).copy()
+    q_batch = np.array([[0.45], [-0.2]])
+    fk_batch = kd.forward_kinematics("slider", H_batch, q_batch)
+    np.testing.assert_allclose(fk_batch[0], fk, atol=1e-12)

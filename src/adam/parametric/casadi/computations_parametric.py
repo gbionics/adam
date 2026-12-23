@@ -1,55 +1,68 @@
 # Copyright (C) Istituto Italiano di Tecnologia (IIT). All rights reserved.
 
+from __future__ import annotations
+
 import warnings
+from typing import Any
 
 import casadi as cs
-import numpy as np
 
-from adam.casadi.casadi_like import SpatialMath
-from adam.core import RBDAlgorithms
+from adam.casadi.casadi_like import (
+    DEFAULT_F_OPTS,
+    CasadiSymbolicType,
+    SpatialMath,
+    TransformSpec,
+    build_casadi_function,
+    validate_symbolic_type,
+)
 from adam.core.constants import Representations
+from adam.core.kindyn_base import DEFAULT_GRAVITY
+from adam.core.rbd_algorithms import RBDAlgorithms
 from adam.model import Model
 from adam.parametric.model import ParametricLink, URDFParametricModelFactory
 
 
 class KinDynComputationsParametric:
-    """This is a small class that retrieves robot quantities represented in a symbolic fashion using CasADi for Floating Base systems.
-    This is parametric w.r.t the link length and densities.
-    """
+    """Symbolic CasADi floating-base kinematics and dynamics parametric w.r.t. link lengths and densities."""
 
     def __init__(
         self,
         urdfstring: str,
-        joints_name_list: list,
-        links_name_list: list,
-        root_link: str = None,
-        gravity: np.array = np.array([0.0, 0.0, -9.80665, 0.0, 0.0, 0.0]),
-        f_opts: dict = dict(jit=False, jit_options=dict(flags="-Ofast")),
+        joints_name_list: list[str],
+        links_name_list: list[str],
+        root_link: str | None = None,
+        gravity: Any = None,
+        f_opts: dict[str, Any] | None = None,
+        symbolic_type: CasadiSymbolicType = cs.SX,
+        transform: TransformSpec = None,
     ) -> None:
-        """
-        Args:
-            urdfstring (str): either path or string of the urdf
-            joints_name_list (list): list of the actuated joints
-            links_name_list (list): list of the parametrized links
-            root_link (str, optional): Deprecated. The root link is automatically chosen as the link with no parent in the URDF. Defaults to None.
-        """
-        math = SpatialMath()
+        self._symbolic_type = validate_symbolic_type(symbolic_type)
+        self._transform = transform
+        self._math = SpatialMath(symbolic_type=self._symbolic_type)
         n_param_links = len(links_name_list)
-        self.densities = cs.SX.sym("densities", n_param_links)
-        self.length_multiplier = cs.SX.sym("length_multiplier", n_param_links)
+        self.densities = self._symbolic_type.sym("densities", n_param_links)
+        self.length_multiplier = self._symbolic_type.sym(
+            "length_multiplier", n_param_links
+        )
         self.links_name_list = links_name_list
+
         factory = URDFParametricModelFactory(
             path=urdfstring,
-            math=math,
+            math=self._math,
             links_name_list=links_name_list,
-            length_multiplier=self.length_multiplier,
-            densities=self.densities,
+            length_multiplier=self._math.ops.as_vector(self.length_multiplier),
+            densities=self._math.ops.as_vector(self.densities),
         )
         model = Model.build(factory=factory, joints_name_list=joints_name_list)
-        self.rbdalgos = RBDAlgorithms(model=model, math=math)
+        self.rbdalgos = RBDAlgorithms(model=model, math=self._math)
         self.NDoF = self.rbdalgos.NDoF
-        self.g = gravity
-        self.f_opts = f_opts
+        self.g = self._math.ops.as_vector(
+            DEFAULT_GRAVITY if gravity is None else gravity
+        )
+        self._zero_gravity = self._math.zeros(6)
+        self._zero_base_vel = self._math.zeros(6)
+        self._zero_joint_vel = self._math.zeros(self.NDoF)
+        self.f_opts = dict(DEFAULT_F_OPTS) if f_opts is None else dict(f_opts)
         if root_link is not None:
             warnings.warn(
                 "The root_link argument is not used. The root link is automatically chosen as the link with no parent in the URDF",
@@ -57,118 +70,77 @@ class KinDynComputationsParametric:
                 stacklevel=2,
             )
 
+    def _build_function(
+        self, name: str, inputs: list[Any], outputs: list[Any]
+    ) -> cs.Function:
+        return build_casadi_function(
+            name,
+            inputs,
+            outputs,
+            f_opts=self.f_opts,
+            symbolic_type=self._symbolic_type,
+            transform=self._transform,
+        )
+
     def set_frame_velocity_representation(
         self, representation: Representations
     ) -> None:
-        """Sets the representation of the velocity of the frames
-
-        Args:
-            representation (Representations): The representation of the velocity
-        """
         self.rbdalgos.set_frame_velocity_representation(representation)
 
     def mass_matrix_fun(self) -> cs.Function:
-        """Returns the Mass Matrix functions computed the CRBA
-
-        Returns:
-            M (casADi function): Mass Matrix
-        """
-        T_b = cs.SX.sym("T_b", 4, 4)
-        s = cs.SX.sym("s", self.NDoF)
-        [M, _] = self.rbdalgos.crba(T_b, s)
-        return cs.Function(
-            "M",
-            [T_b, s, self.length_multiplier, self.densities],
-            [M.array],
-            self.f_opts,
+        sym = self._symbolic_type
+        T_b = sym.sym("T_b", 4, 4)
+        s = sym.sym("s", self.NDoF)
+        M = self.rbdalgos.mass_matrix(T_b, s)
+        return self._build_function(
+            "M", [T_b, s, self.length_multiplier, self.densities], [M]
         )
 
     def centroidal_momentum_matrix_fun(self) -> cs.Function:
-        """Returns the Centroidal Momentum Matrix functions computed the CRBA
-
-        Returns:
-            Jcc (casADi function): Centroidal Momentum matrix
-        """
-        T_b = cs.SX.sym("T_b", 4, 4)
-        s = cs.SX.sym("s", self.NDoF)
-        [_, Jcm] = self.rbdalgos.crba(T_b, s)
-        return cs.Function(
-            "Jcm",
-            [T_b, s, self.length_multiplier, self.densities],
-            [Jcm.array],
-            self.f_opts,
+        sym = self._symbolic_type
+        T_b = sym.sym("T_b", 4, 4)
+        s = sym.sym("s", self.NDoF)
+        Jcm = self.rbdalgos.centroidal_momentum_matrix(T_b, s)
+        return self._build_function(
+            "Jcm", [T_b, s, self.length_multiplier, self.densities], [Jcm]
         )
 
     def forward_kinematics_fun(self, frame: str) -> cs.Function:
-        """Computes the forward kinematics relative to the specified frame
-
-        Args:
-            frame (str): The frame to which the fk will be computed
-
-        Returns:
-            T_fk (casADi function): The fk represented as Homogenous transformation matrix
-        """
-        s = cs.SX.sym("s", self.NDoF)
-        T_b = cs.SX.sym("T_b", 4, 4)
+        sym = self._symbolic_type
+        T_b = sym.sym("T_b", 4, 4)
+        s = sym.sym("s", self.NDoF)
         T_fk = self.rbdalgos.forward_kinematics(frame, T_b, s)
-        return cs.Function(
-            "T_fk",
-            [T_b, s, self.length_multiplier, self.densities],
-            [T_fk.array],
-            self.f_opts,
+        return self._build_function(
+            "T_fk", [T_b, s, self.length_multiplier, self.densities], [T_fk]
         )
 
     def jacobian_fun(self, frame: str) -> cs.Function:
-        """Returns the Jacobian relative to the specified frame
-
-        Args:
-            frame (str): The frame to which the jacobian will be computed
-
-        Returns:
-            J_tot (casADi function): The Jacobian relative to the frame
-        """
-        s = cs.SX.sym("s", self.NDoF)
-        T_b = cs.SX.sym("T_b", 4, 4)
+        sym = self._symbolic_type
+        T_b = sym.sym("T_b", 4, 4)
+        s = sym.sym("s", self.NDoF)
         J_tot = self.rbdalgos.jacobian(frame, T_b, s)
-        return cs.Function(
-            "J_tot",
-            [T_b, s, self.length_multiplier, self.densities],
-            [J_tot.array],
-            self.f_opts,
+        return self._build_function(
+            "J_tot", [T_b, s, self.length_multiplier, self.densities], [J_tot]
         )
 
     def relative_jacobian_fun(self, frame: str) -> cs.Function:
-        """Returns the Jacobian between the root link and a specified frame frames
-
-        Args:
-            frame (str): The tip of the chain
-
-        Returns:
-            J (casADi function): The Jacobian between the root and the frame
-        """
-        s = cs.SX.sym("s", self.NDoF)
+        sym = self._symbolic_type
+        s = sym.sym("s", self.NDoF)
         J = self.rbdalgos.relative_jacobian(frame, s)
-        return cs.Function(
-            "J", [s, self.length_multiplier, self.densities], [J.array], self.f_opts
+        return self._build_function(
+            "J", [s, self.length_multiplier, self.densities], [J]
         )
 
     def jacobian_dot_fun(self, frame: str) -> cs.Function:
-        """Returns the Jacobian derivative relative to the specified frame
-
-        Args:
-            frame (str): The frame to which the jacobian will be computed
-
-        Returns:
-            J_dot (casADi function): The Jacobian derivative relative to the frame
-        """
-        base_transform = cs.SX.sym("H", 4, 4)
-        joint_positions = cs.SX.sym("s", self.NDoF)
-        base_velocity = cs.SX.sym("v_b", 6)
-        joint_velocities = cs.SX.sym("s_dot", self.NDoF)
+        sym = self._symbolic_type
+        base_transform = sym.sym("H", 4, 4)
+        joint_positions = sym.sym("s", self.NDoF)
+        base_velocity = sym.sym("v_b", 6)
+        joint_velocities = sym.sym("s_dot", self.NDoF)
         J_dot = self.rbdalgos.jacobian_dot(
             frame, base_transform, joint_positions, base_velocity, joint_velocities
         )
-        return cs.Function(
+        return self._build_function(
             "J_dot",
             [
                 base_transform,
@@ -178,104 +150,72 @@ class KinDynComputationsParametric:
                 self.length_multiplier,
                 self.densities,
             ],
-            [J_dot.array],
-            self.f_opts,
+            [J_dot],
         )
 
     def CoM_position_fun(self) -> cs.Function:
-        """Returns the CoM position
-
-        Returns:
-            com (casADi function): The CoM position
-        """
-        s = cs.SX.sym("s", self.NDoF)
-        T_b = cs.SX.sym("T_b", 4, 4)
+        sym = self._symbolic_type
+        T_b = sym.sym("T_b", 4, 4)
+        s = sym.sym("s", self.NDoF)
         com_pos = self.rbdalgos.CoM_position(T_b, s)
-        return cs.Function(
-            "CoM_pos",
-            [T_b, s, self.length_multiplier, self.densities],
-            [com_pos.array],
-            self.f_opts,
+        return self._build_function(
+            "CoM_pos", [T_b, s, self.length_multiplier, self.densities], [com_pos]
+        )
+
+    def CoM_jacobian_fun(self) -> cs.Function:
+        sym = self._symbolic_type
+        T_b = sym.sym("T_b", 4, 4)
+        s = sym.sym("s", self.NDoF)
+        J_com = self.rbdalgos.CoM_jacobian(T_b, s)
+        return self._build_function(
+            "J_com", [T_b, s, self.length_multiplier, self.densities], [J_com]
         )
 
     def bias_force_fun(self) -> cs.Function:
-        """Returns the bias force of the floating-base dynamics equation,
-        using a reduced RNEA (no acceleration and external forces)
-
-        Returns:
-            h (casADi function): the bias force
-        """
-        T_b = cs.SX.sym("T_b", 4, 4)
-        s = cs.SX.sym("s", self.NDoF)
-        v_b = cs.SX.sym("v_b", 6)
-        s_dot = cs.SX.sym("s_dot", self.NDoF)
+        sym = self._symbolic_type
+        T_b = sym.sym("T_b", 4, 4)
+        s = sym.sym("s", self.NDoF)
+        v_b = sym.sym("v_b", 6)
+        s_dot = sym.sym("s_dot", self.NDoF)
         h = self.rbdalgos.rnea(T_b, s, v_b, s_dot, self.g)
-        return cs.Function(
-            "h",
-            [T_b, s, v_b, s_dot, self.length_multiplier, self.densities],
-            [h.array],
-            self.f_opts,
+        return self._build_function(
+            "h", [T_b, s, v_b, s_dot, self.length_multiplier, self.densities], [h]
         )
 
     def coriolis_term_fun(self) -> cs.Function:
-        """Returns the coriolis term of the floating-base dynamics equation,
-        using a reduced RNEA (no acceleration and external forces)
-
-        Returns:
-            C (casADi function): the Coriolis term
-        """
-        T_b = cs.SX.sym("T_b", 4, 4)
-        q = cs.SX.sym("q", self.NDoF)
-        v_b = cs.SX.sym("v_b", 6)
-        q_dot = cs.SX.sym("q_dot", self.NDoF)
-        # set in the bias force computation the gravity term to zero
-        C = self.rbdalgos.rnea(T_b, q, v_b, q_dot, np.zeros(6))
-        return cs.Function(
-            "C",
-            [T_b, q, v_b, q_dot, self.length_multiplier, self.densities],
-            [C.array],
-            self.f_opts,
+        sym = self._symbolic_type
+        T_b = sym.sym("T_b", 4, 4)
+        q = sym.sym("q", self.NDoF)
+        v_b = sym.sym("v_b", 6)
+        q_dot = sym.sym("q_dot", self.NDoF)
+        C = self.rbdalgos.rnea(T_b, q, v_b, q_dot, self._zero_gravity)
+        return self._build_function(
+            "C", [T_b, q, v_b, q_dot, self.length_multiplier, self.densities], [C]
         )
 
     def gravity_term_fun(self) -> cs.Function:
-        """Returns the gravity term of the floating-base dynamics equation,
-        using a reduced RNEA (no acceleration and external forces)
-
-        Returns:
-            G (casADi function): the gravity term
-        """
-        T_b = cs.SX.sym("T_b", 4, 4)
-        q = cs.SX.sym("q", self.NDoF)
-        # set in the bias force computation the velocity to zero
-        G = self.rbdalgos.rnea(T_b, q, np.zeros(6), np.zeros(self.NDoF), self.g)
-        return cs.Function(
-            "G",
-            [T_b, q, self.length_multiplier, self.densities],
-            [G.array],
-            self.f_opts,
+        sym = self._symbolic_type
+        T_b = sym.sym("T_b", 4, 4)
+        q = sym.sym("q", self.NDoF)
+        G = self.rbdalgos.rnea(
+            T_b, q, self._zero_base_vel, self._zero_joint_vel, self.g
+        )
+        return self._build_function(
+            "G", [T_b, q, self.length_multiplier, self.densities], [G]
         )
 
     def get_total_mass(self) -> cs.Function:
-        """Returns the total mass of the robot
-
-        Returns:
-            mass: The total mass
-        """
         m = self.rbdalgos.get_total_mass()
-        return cs.Function(
-            "m", [self.length_multiplier, self.densities], [m], self.f_opts
-        )
+        return self._build_function("m", [self.length_multiplier, self.densities], [m])
 
     def get_original_densities(self) -> list[float]:
-        """Returns the original densities of the parametric links
-
-        Returns:
-            densities: The original densities of the parametric links
-        """
         densities = []
         model = self.rbdalgos.model
         for name in self.links_name_list:
             link = model.links[name]
-            assert isinstance(link, ParametricLink)
+            if not isinstance(link, ParametricLink):
+                raise TypeError(
+                    f"Expected link {name!r} to be a ParametricLink, got {type(link).__name__}"
+                )
             densities.append(link.original_density)
         return densities
