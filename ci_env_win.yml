@@ -1,3 +1,4 @@
+# TODO: replace the three ci_env_*.yml with a pixi workspace in pyproject.toml.
 name: adamdev
 channels:
   - conda-forge
@@ -5,7 +6,6 @@ dependencies:
   - python >=3.10,<3.13
   - numpy
   - scipy
-  - casadi >=3.8.2
   - prettytable
   - urdfdom-py
   - pip
@@ -17,9 +17,13 @@ dependencies:
   - icub-models
   - idyntree >=11.0.0
   - requests
-  - liecasadi
   - mujoco
   - robot_descriptions
   - trimesh
   - pip:
+    # TODO: move casadi and liecasadi back to conda-forge when it has casadi >=3.8.2.
+    - casadi>=3.8.2
+    - liecasadi
     - urdf-usd-converter
+    # TODO: remove the pin when urdf-usd-converter supports tinyobjloader 2.
+    - tinyobjloader==2.0.0rc13

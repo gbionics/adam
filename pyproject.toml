@@ -48,6 +48,9 @@ test = [
   "torch",
   "viser",
   "urdf-usd-converter",
+  # TODO: remove the pin when urdf-usd-converter supports tinyobjloader 2,
+  # which has no ObjReader.
+  "tinyobjloader==2.0.0rc13",
   "mujoco",
   "robot_descriptions",
   "pytest",
