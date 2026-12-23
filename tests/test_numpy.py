@@ -124,6 +124,20 @@ def test_gravity_term(setup_test):
     assert idyn_gravity - adam_gravity == pytest.approx(0.0, abs=1e-4)
 
 
+def test_inverse_dynamics(setup_test):
+    adam_kin_dyn, robot_cfg, state = setup_test
+    idyn_forces = robot_cfg.idyn_function_values.inverse_dynamics
+    adam_forces = adam_kin_dyn.inverse_dynamics(
+        state.H,
+        state.joints_pos,
+        state.base_vel,
+        state.joints_vel,
+        state.base_vel,
+        state.joints_vel,
+    )
+    assert idyn_forces - adam_forces == pytest.approx(0.0, abs=1e-4)
+
+
 def test_aba(setup_test):
     adam_kin_dyn, robot_cfg, state = setup_test
     torques = np.random.randn(len(state.joints_pos)) * 10
@@ -160,6 +174,19 @@ def test_aba(setup_test):
     residual = M @ adam_qdd + h - full_tau - generalized_external_wrenches
 
     assert residual == pytest.approx(0.0, abs=1e-4)
+
+
+def test_inverse_dynamics_inverts_aba(setup_test):
+    kd, _, state = setup_test
+    torques = np.random.randn(3, kd.NDoF) * 10
+    wrenches = {"l_sole": np.random.randn(3, 6) * 10, "head": np.random.randn(6) * 10}
+    configuration = (state.H, state.joints_pos, state.base_vel, state.joints_vel)
+    accelerations = kd.aba(*configuration, torques, wrenches)
+    forces = kd.inverse_dynamics(
+        *configuration, accelerations[:, :6], accelerations[:, 6:], wrenches
+    )
+    np.testing.assert_allclose(forces[:, :6], 0.0, atol=1e-6)
+    np.testing.assert_allclose(forces[:, 6:], torques, atol=1e-6)
 
 
 def test_tree_reversed(setup_test):

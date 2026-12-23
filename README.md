@@ -483,7 +483,7 @@ print("Joint values:\n", q_sol)
 ## 📚 Features
 
 - **Kinematics**: Forward kinematics, Jacobians (frame and base)
-- **Dynamics**: Mass matrix, Coriolis/centrifugal forces and gravity, Articulated body algorithm
+- **Dynamics**: Mass matrix, Coriolis/centrifugal forces and gravity, Inverse dynamics, Articulated body algorithm
 - **Centroidal**: Centroidal momentum matrix and derivatives
 - **Configurable floating base**: Any link can be set as the floating base
 - **Differentiation**: Get gradients, Jacobians, and Hessians automatically

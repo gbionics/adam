@@ -193,6 +193,24 @@ def test_gravity_term(setup_test):
     assert idyn_gravity - adam_gravity == pytest.approx(0.0, abs=1e-4)
 
 
+def test_inverse_dynamics(setup_test):
+    adam_kin_dyn, robot_cfg, state = setup_test
+    idyn_forces = robot_cfg.idyn_function_values.inverse_dynamics
+    inputs = (
+        state.H,
+        state.joints_pos,
+        state.base_vel,
+        state.joints_vel,
+        state.base_vel,
+        state.joints_vel,
+    )
+    adam_forces = cs.DM(adam_kin_dyn.inverse_dynamics(*inputs))
+    assert idyn_forces - adam_forces == pytest.approx(0.0, abs=1e-4)
+    for symbolic_type in (cs.SX, cs.MX):
+        function = adam_kin_dyn.inverse_dynamics_fun(symbolic_type)
+        assert idyn_forces - function(*inputs) == pytest.approx(0.0, abs=1e-4)
+
+
 def test_aba(setup_test):
     adam_kin_dyn, robot_cfg, state = setup_test
     torques = np.random.randn(len(state.joints_pos)) * 10

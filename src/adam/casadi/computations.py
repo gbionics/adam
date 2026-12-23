@@ -57,7 +57,7 @@ class CasadiKinDynBase(KinDynBase[CasadiArray]):
     ) -> cs.Function:
         """Build the ``cs.Function`` evaluating ``method`` on the named inputs."""
         sym = _check_symbolic_type(symbolic_type or self._symbolic_type)
-        shapes = {"H": (4, 4), "v_b": (6, 1)}
+        shapes = {"H": (4, 4), "v_b": (6, 1), "v_b_dot": (6, 1)}
         symbols = [sym.sym(i, *shapes.get(i, (self.NDoF, 1))) for i in inputs]
         function = cs.Function(
             name, [*symbols, *self.parameters], [method(*symbols)], self.f_opts
@@ -141,6 +141,15 @@ class CasadiKinDynBase(KinDynBase[CasadiArray]):
     def gravity_term_fun(self, symbolic_type: type | None = None) -> cs.Function:
         """Returns the gravity term function ``G(H, s)``."""
         return self._function("G", self.gravity_term, ["H", "s"], symbolic_type)
+
+    def inverse_dynamics_fun(self, symbolic_type: type | None = None) -> cs.Function:
+        """Returns the inverse dynamics ``tau(H, s, v_b, s_dot, v_b_dot, s_ddot)``."""
+        return self._function(
+            "tau",
+            self.inverse_dynamics,
+            ["H", "s", "v_b", "s_dot", "v_b_dot", "s_ddot"],
+            symbolic_type,
+        )
 
     def aba_fun(self, symbolic_type: type | None = None) -> cs.Function:
         """Returns the forward dynamics function ``qdd(H, s, v_b, s_dot, tau)``."""
