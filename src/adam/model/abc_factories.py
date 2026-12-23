@@ -128,6 +128,14 @@ class Joint(abc.ABC):
         """
         pass
 
+    def origin_transform(self) -> npt.ArrayLike:
+        """Return the static 4x4 homogeneous transform of the joint at ``q = 0``."""
+        return self.math.H_from_Pos_RPY(self.origin.xyz, self.origin.rpy)
+
+    def origin_spatial_transform(self) -> npt.ArrayLike:
+        """Return the static 6x6 spatial transform of the joint at ``q = 0``."""
+        return self.math.X_fixed_joint(self.origin.xyz, self.origin.rpy)
+
 
 @dataclasses.dataclass(frozen=True, slots=True)
 class Inertial:
@@ -140,9 +148,9 @@ class Inertial:
     @staticmethod
     def zero(math: SpatialMath) -> "Inertial":
         """Returns an Inertial object with zero mass and inertia"""
-        xyz = math.factory.zeros(3)
-        rpy = math.factory.zeros(3)
-        zero_element = math.factory.zeros(1)
+        xyz = math.zeros(3)
+        rpy = math.zeros(3)
+        zero_element = math.zeros(())
         return Inertial(
             mass=zero_element,
             inertia=Inertia.zero(math),

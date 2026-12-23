@@ -5,6 +5,7 @@ import warnings
 import numpy as np
 from scipy.spatial.transform import Rotation as R
 
+from adam.core.array_ops import to_scalar
 from adam.core.spatial_math import SpatialMath
 from adam.model.abc_factories import Limits, ModelFactory
 from adam.model.visuals import Visual
@@ -347,7 +348,7 @@ class MujocoModelFactory(ModelFactory):
             link
             for link in self._links
             if (
-                float(link.inertial.mass.array) != 0.0
+                to_scalar(link.inertial.mass) != 0.0
                 or link.name in self._child_map.keys()
                 or self._has_non_fixed_joint(link.name)
             )
@@ -357,7 +358,7 @@ class MujocoModelFactory(ModelFactory):
         body_frames = [
             link
             for link in self._links
-            if float(link.inertial.mass.array) == 0.0
+            if to_scalar(link.inertial.mass) == 0.0
             and link.name not in self._child_map.keys()
             and not self._has_non_fixed_joint(link.name)
         ]

@@ -6,7 +6,7 @@ from typing import Any
 import numpy as np
 from scipy.spatial.transform import Rotation as R
 
-from adam.core.spatial_math import ArrayLike
+from adam.core.array_ops import to_numpy
 from adam.model.model import Model
 from adam.model.std_factories.std_model import URDFModelFactory
 from adam.model.visuals import (
@@ -21,12 +21,11 @@ from adam.numpy.numpy_like import SpatialMath
 
 
 def _to_numpy(x: Any) -> np.ndarray:
-    val = x.array if isinstance(x, ArrayLike) else x
-    return np.asarray(val, dtype=float)
+    return to_numpy(x)
 
 
 def _to_float(x: Any) -> float:
-    return float(_to_numpy(x).reshape(-1)[0])
+    return float(to_numpy(x).reshape(-1)[0])
 
 
 def _axis_to_usd_token(axis: np.ndarray, tol: float = 1e-5) -> str:

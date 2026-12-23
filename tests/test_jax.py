@@ -171,3 +171,25 @@ def test_aba(setup_test):
     residual = M @ adam_qdd + h - full_tau - generalized_external_wrenches
 
     assert residual == pytest.approx(0.0, abs=1e-4)
+
+
+def test_cold_jit_aba_external_wrench_no_tracer_leak():
+    """Cold jax.jit on ABA with external wrench on a fixed frame must not leak tracers."""
+    import jax
+    from conftest import get_robot_model_path
+
+    kd = KinDynComputations(get_robot_model_path("StickBot"))
+    H = jnp.eye(4)
+    s = jnp.zeros(kd.NDoF)
+    vb = jnp.zeros(6)
+    sd = jnp.zeros(kd.NDoF)
+    tau = jnp.zeros(kd.NDoF)
+    w = jnp.ones(6)
+
+    jit_qdd = jax.jit(
+        lambda H, s, vb, sd, tau, w: kd.aba(
+            H, s, vb, sd, tau, external_wrenches={"l_sole": w}
+        )
+    )(H, s, vb, sd, tau, w)
+    eager_qdd = kd.aba(H, s, vb, sd, tau, external_wrenches={"l_sole": w})
+    assert np.asarray(jit_qdd - eager_qdd) == pytest.approx(0.0, abs=1e-9)

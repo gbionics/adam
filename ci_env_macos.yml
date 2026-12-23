@@ -5,7 +5,7 @@ dependencies:
   - python >=3.10,<3.13
   - numpy
   - scipy
-  - casadi >=3.6
+  - casadi >=3.8.2
   - prettytable
   - urdfdom-py
   - pip
@@ -19,7 +19,6 @@ dependencies:
   - jax
   - pytorch
   - requests
-  - array-api-compat
   - liecasadi
   - mujoco
   - robot_descriptions

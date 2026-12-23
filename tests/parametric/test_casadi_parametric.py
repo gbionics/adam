@@ -58,6 +58,17 @@ def test_CoM_pos(setup_test):
     assert adam_com - idyn_com == pytest.approx(0.0, abs=1e-5)
 
 
+def test_CoM_jacobian(setup_test):
+    adam_kin_dyn, robot_cfg, state, original_density, original_length = setup_test
+    idyn_com_jacobian = robot_cfg.idyn_function_values.CoM_jacobian
+    adam_com_jacobian = cs.DM(
+        adam_kin_dyn.CoM_jacobian_fun()(
+            state.H, state.joints_pos, original_length, original_density
+        )
+    )
+    assert adam_com_jacobian - idyn_com_jacobian == pytest.approx(0.0, abs=1e-5)
+
+
 def test_total_mass(setup_test):
     adam_kin_dyn, robot_cfg, state, original_density, original_length = setup_test
     idyn_total_mass = robot_cfg.idyn_function_values.total_mass
