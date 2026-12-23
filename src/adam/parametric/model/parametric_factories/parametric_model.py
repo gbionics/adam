@@ -1,130 +1,64 @@
-import urdf_parser_py.urdf
+from __future__ import annotations
+
+import copy
+import pathlib
+
+import numpy.typing as npt
+import urdf_parser_py.urdf as urdf
 
 from adam.core.spatial_math import SpatialMath
-from adam.model import Joint, Link, ModelFactory, StdJoint, StdLink
-from adam.model.std_factories.std_model import get_xml_string, urdf_remove_sensors_tags
-from adam.model.std_factories.std_model import URDFModelFactory
-from adam.model.std_factories.urdf_visual import normalize_urdf_visual
-from adam.parametric.model import ParametricJoint, ParametricLink
+from adam.model import Joint, Link, StdJoint, URDFModelFactory
+from adam.parametric.model.parametric_factories.parametric_link import ParametricLink
 
 
-class URDFParametricModelFactory(ModelFactory):
-    """This factory generates robot elements from urdf_parser_py parametrized w.r.t. link lengths and densities
+class URDFParametricModelFactory(URDFModelFactory):
+    """URDF factory parametrized w.r.t. the lengths and densities of some links."""
 
-    Args:
-        ModelFactory: the Model factory
-    """
-
-    # TODO: path can be either a path and an urdf-string, leaving path for back compatibility, to be changed to meaningfull name
     def __init__(
         self,
-        path: str,
+        path: str | pathlib.Path,
         math: SpatialMath,
-        links_name_list: list,
-        length_multiplier,
-        densities,
-        *,
-        urdf_desc=None,
-        resource_roots=None,
-    ):
-        self.math = math
+        links_name_list: list[str],
+        length_multiplier: npt.ArrayLike,
+        densities: npt.ArrayLike,
+    ) -> None:
+        super().__init__(path, math)
         self.links_name_list = links_name_list
-        if urdf_desc is None:
-            self.resource_roots = URDFModelFactory._infer_resource_roots(path)
-            xml_string = get_xml_string(path)
-            xml_string_without_sensors_tags = urdf_remove_sensors_tags(xml_string)
-            self.urdf_desc = urdf_parser_py.urdf.URDF.from_xml_string(
-                xml_string_without_sensors_tags
+        self._set_parameters(length_multiplier, densities)
+
+    def _set_parameters(
+        self, length_multiplier: npt.ArrayLike, densities: npt.ArrayLike
+    ) -> None:
+        math = self.math
+        length_multiplier = math.as_vector(length_multiplier)
+        densities = math.as_vector(densities)
+        links = {link.name: link for link in self._links}
+        self._parametric_links = {
+            name: ParametricLink(
+                links[name],
+                math,
+                math.item(length_multiplier, i),
+                math.item(densities, i),
             )
-        else:
-            self.urdf_desc = urdf_desc
-            self.resource_roots = resource_roots
-        self.name = self.urdf_desc.name
-        self.length_multiplier = length_multiplier
-        self.densities = densities
+            for i, name in enumerate(self.links_name_list)
+        }
 
-    def get_joints(self) -> list[Joint]:
-        """
-        Returns:
-            list[Joint]: build the list of the joints
-        """
-        return [self.build_joint(j) for j in self.urdf_desc.joints]
+    def with_parameters(
+        self, length_multiplier: npt.ArrayLike, densities: npt.ArrayLike
+    ) -> URDFParametricModelFactory:
+        """Factory of the same robot with other parameters, without parsing it again."""
+        factory = copy.copy(self)
+        factory._set_parameters(length_multiplier, densities)
+        return factory
 
-    def get_links(self) -> list[Link]:
-        """
-        Returns:
-            list[Link]: build the list of the links
-        """
-        return [
-            self.build_link(l) for l in self.urdf_desc.links if l.inertial is not None
-        ]
+    def original_densities(self) -> list[float]:
+        """Densities of the parametric links in the URDF."""
+        return [link.original_density for link in self._parametric_links.values()]
 
-    def get_frames(self) -> list[StdLink]:
-        """
-        Returns:
-            list[Link]: build the list of the links
-        """
-        return [self.build_link(l) for l in self.urdf_desc.links if l.inertial is None]
+    def build_link(self, link: urdf.Link) -> Link:
+        return self._parametric_links.get(link.name) or super().build_link(link)
 
-    def build_joint(self, joint: urdf_parser_py.urdf.Joint) -> Joint:
-        """
-        Args:
-            joint (Joint): the urdf_parser_py joint
-
-        Returns:
-            StdJoint/ParametricJoint: our joint representation
-        """
-        if joint.parent in self.links_name_list:
-            index_link = self.links_name_list.index(joint.parent)
-            link_parent = self.get_element_by_name(joint.parent)
-            parent_link_parametric = ParametricLink(
-                link_parent,
-                self.math,
-                self.length_multiplier[index_link],
-                self.densities[index_link],
-            )
-            return ParametricJoint(joint, self.math, parent_link_parametric)
-
-        return StdJoint(joint, self.math)
-
-    def build_link(self, link: urdf_parser_py.urdf.Link) -> Link:
-        """
-        Args:
-            link (Link): the urdf_parser_py link
-
-        Returns:
-            StdLink/ParametricLink: our link representation
-        """
-        if link.name in self.links_name_list:
-            index_link = self.links_name_list.index(link.name)
-            return ParametricLink(
-                link,
-                self.math,
-                self.length_multiplier[index_link],
-                self.densities[index_link],
-            )
-        visuals = [
-            normalize_urdf_visual(
-                visual, math=self.math, resource_roots=self.resource_roots
-            )
-            for visual in link.visuals
-        ]
-        return StdLink(link, self.math, visuals=visuals)
-
-    def get_element_by_name(self, link_name):
-        """
-        Args:
-            link_name (Link): the link name
-
-        Returns:
-            Link: the urdf parser link object associated to the link name
-        """
-        link_list = [
-            corresponding_link
-            for corresponding_link in self.urdf_desc.links
-            if corresponding_link.name == link_name
-        ]
-        if len(link_list) != 0:
-            return link_list[0]
-        else:
-            return None
+    def build_joint(self, joint: urdf.Joint) -> Joint:
+        parent = self._parametric_links.get(joint.parent)
+        origin = parent.child_joint_origin(joint) if parent else None
+        return StdJoint(joint, self.math, origin)

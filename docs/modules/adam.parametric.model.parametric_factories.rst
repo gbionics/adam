@@ -4,14 +4,6 @@ adam.parametric.model.parametric\_factories package
 Submodules
 ----------
 
-adam.parametric.model.parametric\_factories.parametric\_joint module
---------------------------------------------------------------------
-
-.. automodule:: adam.parametric.model.parametric_factories.parametric_joint
-   :members:
-   :undoc-members:
-   :show-inheritance:
-
 adam.parametric.model.parametric\_factories.parametric\_link module
 -------------------------------------------------------------------
 

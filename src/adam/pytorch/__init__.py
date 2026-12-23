@@ -2,4 +2,4 @@
 
 from .computations import KinDynComputations
 from .computations import KinDynComputations as KinDynComputationsBatch
-from .torch_like import SpatialMath, TorchOps
+from .torch_like import SpatialMath

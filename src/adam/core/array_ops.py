@@ -2,210 +2,130 @@
 
 from __future__ import annotations
 
-import abc
 import functools
-import sys
-from collections.abc import Callable, Sequence
-from typing import Any, Generic, Protocol, TypeVar
+from collections.abc import Sequence
+from types import ModuleType
+from typing import Any, Generic, TypeVar
 
 import numpy as np
 
-
-class ArrayProtocol(Protocol):
-    """Minimal array contract satisfied by NumPy, JAX, PyTorch, and CasADi ArrayInterface."""
-
-    @property
-    def shape(self) -> tuple[int, ...]: ...
-
-    @property
-    def ndim(self) -> int: ...
-
-    def __add__(self, other: Any) -> Any: ...
-    def __sub__(self, other: Any) -> Any: ...
-    def __mul__(self, other: Any) -> Any: ...
-    def __truediv__(self, other: Any) -> Any: ...
-    def __rtruediv__(self, other: Any) -> Any: ...
-    def __matmul__(self, other: Any) -> Any: ...
-    def __neg__(self) -> Any: ...
-    def __getitem__(self, key: Any) -> Any: ...
-
-
-ArrayT = TypeVar("ArrayT", bound=ArrayProtocol)
-
-
-def normalize_shape(shape: tuple[Any, ...]) -> tuple[int, ...]:
-    if len(shape) == 1 and isinstance(shape[0], (tuple, list)):
-        return tuple(int(d) for d in shape[0])
-    return tuple(int(d) for d in shape)
+ArrayT = TypeVar("ArrayT")
 
 
 @functools.singledispatch
-def _to_host_array(value: Any) -> Any:
-    if hasattr(value, "to_casadi"):
-        shape = getattr(value, "shape", None)
-        raw = _to_host_array(value.to_casadi())
-        return np.asarray(raw).reshape(shape) if shape is not None else raw
-    if hasattr(value, "detach"):
-        value = value.detach()
-    if hasattr(value, "cpu"):
-        value = value.cpu()
-    if hasattr(value, "numpy") and callable(value.numpy):
-        return value.numpy()
-    if hasattr(value, "full") and callable(value.full):
-        return value.full()
-    cs = sys.modules.get("casadi")
-    if cs is not None and isinstance(value, (cs.SX, cs.MX)):
-        return cs.evalf(value).full()
-    return value
-
-
-@_to_host_array.register(list)
-@_to_host_array.register(tuple)
-def _to_host_sequence(value: list[Any] | tuple[Any, ...]) -> list[Any]:
-    return [_to_host_array(v) for v in value]
-
-
-def register_to_numpy(array_type: type, converter: Callable[[Any], Any]) -> None:
-    """Register a host-array converter used by :func:`to_numpy` for ``array_type``."""
-    _to_host_array.register(array_type, converter)
-
-
 def to_numpy(value: Any) -> np.ndarray:
-    """Convert any supported backend array (NumPy, JAX, PyTorch, CasADi) to a NumPy float64 array."""
-    return np.asarray(_to_host_array(value), dtype=np.float64)
+    """Convert any supported backend array to a NumPy float64 array.
+
+    Backends that NumPy cannot convert natively register their own converter.
+    """
+    if hasattr(value, "detach"):  # torch-like: may require grad or live on a GPU
+        value = value.detach().cpu().numpy()
+    return np.asarray(value, dtype=np.float64)
 
 
 def to_scalar(value: Any) -> float:
     """Convert a scalar backend value to a Python float."""
-    arr = to_numpy(value)
-    return float(arr.reshape(-1)[0])
+    return to_numpy(value).item()
 
 
-class ArrayOps(abc.ABC, Generic[ArrayT]):
-    """Minimal backend operations interface over native arrays (no wrapper classes)."""
+class ArrayOps(Generic[ArrayT]):
+    """Array primitives shared by all backends, operating directly on native arrays.
 
-    supports_batching: bool = True
-    eager: bool = False  # True only when values are concrete host arrays (no tracing)
+    The default implementation targets the NumPy-style namespace ``xp`` and accepts
+    arbitrary leading batch dimensions. Vectors have shape ``(..., n)`` and matrices
+    ``(..., m, n)``.
+    """
 
-    @abc.abstractmethod
+    xp: ModuleType
+
+    def __init__(self, dtype: Any = None) -> None:
+        self.dtype = dtype
+
+    # --- Creation ---
+
     def asarray(self, x: Any) -> ArrayT:
-        pass
-
-    def as_matrix(self, x: Any) -> ArrayT:
-        return self.asarray(x)
+        """Convert ``x`` to a native array."""
+        return self.xp.asarray(x, dtype=self.dtype)
 
     def as_vector(self, x: Any) -> ArrayT:
+        """Convert ``x`` to a native ``(..., n)`` vector."""
         return self.asarray(x)
 
-    @abc.abstractmethod
-    def zeros(self, *shape: Any) -> ArrayT:
-        pass
+    def zeros(self, *shape: int) -> ArrayT:
+        return self.xp.zeros(shape, dtype=self.dtype)
 
-    @abc.abstractmethod
-    def eye(self, *shape: Any) -> ArrayT:
-        pass
+    def eye(self, n: int) -> ArrayT:
+        return self.xp.eye(n, dtype=self.dtype)
 
-    @abc.abstractmethod
-    def zeros_like(self, x: ArrayT) -> ArrayT:
-        pass
+    # --- Elementwise and linear algebra ---
 
-    @abc.abstractmethod
-    def ones_like(self, x: ArrayT) -> ArrayT:
-        pass
-
-    @abc.abstractmethod
     def sin(self, x: ArrayT) -> ArrayT:
-        pass
+        return self.xp.sin(x)
 
-    @abc.abstractmethod
     def cos(self, x: ArrayT) -> ArrayT:
-        pass
-
-    @abc.abstractmethod
-    def stack(self, xs: Sequence[ArrayT], axis: int = 0) -> ArrayT:
-        pass
-
-    @abc.abstractmethod
-    def concatenate(self, xs: Sequence[ArrayT], axis: int = 0) -> ArrayT:
-        pass
-
-    @abc.abstractmethod
-    def swapaxes(self, x: ArrayT, axis1: int, axis2: int) -> ArrayT:
-        pass
-
-    def mT(self, x: ArrayT) -> ArrayT:
-        """Matrix transpose swapping the last two axes."""
-        return self.swapaxes(x, -2, -1)
-
-    @abc.abstractmethod
-    def expand_dims(self, x: ArrayT, axis: int) -> ArrayT:
-        pass
-
-    @abc.abstractmethod
-    def broadcast_to(self, x: ArrayT, shape: tuple[int, ...]) -> ArrayT:
-        pass
-
-    @abc.abstractmethod
-    def inv(self, x: ArrayT) -> ArrayT:
-        pass
-
-    @abc.abstractmethod
-    def solve(self, a: ArrayT, b: ArrayT) -> ArrayT:
-        pass
-
-    # --- Batch-agnostic trailing-axis helpers ---
-
-    def take_last(self, x: ArrayT, idx: int) -> ArrayT:
-        return x[..., idx]
-
-    def slice_last(self, x: ArrayT, start: int | None, stop: int | None) -> ArrayT:
-        return x[..., start:stop]
-
-    def slice_2d(self, x: ArrayT, row_key: Any, col_key: Any) -> ArrayT:
-        return x[..., row_key, col_key]
-
-    def scalar_mul_matrix(self, s: ArrayT, m: ArrayT) -> ArrayT:
-        if getattr(s, "ndim", 0) == 0:
-            return s * m
-        return s[..., None, None] * m
-
-    def matvec(self, m: ArrayT, v: ArrayT) -> ArrayT:
-        return (m @ v[..., None])[..., 0]
-
-    def vec_mul_scalar(self, v: ArrayT, s: ArrayT) -> ArrayT:
-        if v.ndim >= 2 and v.shape[-1] == 1:
-            v = v[..., 0]
-        if getattr(s, "ndim", 0) == 0:
-            return v * s
-        return v * s[..., None]
+        return self.xp.cos(x)
 
     def cross(self, a: ArrayT, b: ArrayT) -> ArrayT:
-        a0, a1, a2 = self.take_last(a, 0), self.take_last(a, 1), self.take_last(a, 2)
-        b0, b1, b2 = self.take_last(b, 0), self.take_last(b, 1), self.take_last(b, 2)
-        return self.stack(
-            [a1 * b2 - a2 * b1, a2 * b0 - a0 * b2, a0 * b1 - a1 * b0],
-            axis=-1,
+        """Cross product of 3-vectors."""
+        return self.xp.linalg.cross(a, b)
+
+    def mT(self, x: ArrayT) -> ArrayT:
+        """Matrix transpose."""
+        return x.mT
+
+    def solve(self, a: ArrayT, b: ArrayT) -> ArrayT:
+        """Solve ``a @ x = b`` for a vector ``b``."""
+        return self.xp.linalg.solve(a, b[..., None])[..., 0]
+
+    def mxv(self, m: ArrayT, v: ArrayT) -> ArrayT:
+        """Matrix-vector product."""
+        return (m @ v[..., None])[..., 0]
+
+    def sxm(self, s: ArrayT, m: ArrayT) -> ArrayT:
+        """Scalar-matrix product."""
+        return s[..., None, None] * m
+
+    # --- Assembly ---
+
+    def stack(self, xs: Sequence[ArrayT], axis: int = -1) -> ArrayT:
+        return self.xp.stack(xs, axis=axis)
+
+    def concatenate(self, xs: Sequence[ArrayT], axis: int = -1) -> ArrayT:
+        """Concatenate along a trailing ``axis``, broadcasting unbatched operands."""
+        batched = max(xs, key=lambda x: x.ndim)
+        return self.xp.concatenate(
+            [
+                (
+                    x
+                    if x.ndim == batched.ndim
+                    else self.broadcast_to(x, batched.shape[: -x.ndim] + x.shape)
+                )
+                for x in xs
+            ],
+            axis=axis,
         )
 
-    def _align_batch_dims(self, xs: Sequence[ArrayT]) -> Sequence[ArrayT]:
-        """Broadcast unbatched static arrays to match leading batch dimensions in ``xs``."""
-        if not self.supports_batching or len(xs) <= 1:
-            return xs
-        max_ndim = max(x.ndim for x in xs)
-        if all(x.ndim == max_ndim for x in xs):
-            return xs
-        ref = next(x for x in xs if x.ndim == max_ndim)
-        return [
-            (
-                self.broadcast_to(x, ref.shape[: max_ndim - x.ndim] + tuple(x.shape))
-                if x.ndim < max_ndim
-                else x
-            )
-            for x in xs
-        ]
+    def block(self, rows: Sequence[Sequence[ArrayT]]) -> ArrayT:
+        """Assemble a matrix from rows of matrix blocks."""
+        return self.concatenate([self.concatenate(row) for row in rows], axis=-2)
 
-    def _align_solve_lhs(self, a: ArrayT, b: ArrayT) -> ArrayT:
-        """Broadcast a static 2D coefficient matrix ``a`` to match a batched RHS ``b``."""
-        if self.supports_batching and b.ndim >= 2 and a.ndim == 2:
-            return self.broadcast_to(a, b.shape[:-1] + tuple(a.shape))
-        return a
+    def broadcast_to(self, x: ArrayT, shape: tuple[int, ...]) -> ArrayT:
+        return self.xp.broadcast_to(x, shape)
+
+    # --- Trailing-axes indexing ---
+
+    def item(self, v: ArrayT, i: int) -> ArrayT:
+        """Entry ``i`` of a vector, as a (possibly batched) scalar."""
+        return v[..., i]
+
+    def segment(self, v: ArrayT, start: int, stop: int) -> ArrayT:
+        """Entries ``start:stop`` of a vector."""
+        return v[..., start:stop]
+
+    def submatrix(self, m: ArrayT, rows: slice, cols: slice | int) -> ArrayT:
+        """Block of a matrix (or a segment of one column when ``cols`` is an int)."""
+        return m[..., rows, cols]
+
+    def column(self, v: ArrayT) -> ArrayT:
+        """Turn an ``(..., n)`` vector into an ``(..., n, 1)`` matrix."""
+        return v[..., None]

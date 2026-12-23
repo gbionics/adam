@@ -6,15 +6,20 @@ from typing import Any
 
 import torch
 
-from adam.core.kindyn_base import KinDynBase
+from adam.core.kindyn_base import DEFAULT_GRAVITY, KinDynBase
+from adam.model import build_model_factory
 from adam.pytorch.torch_like import SpatialMath
+
+
+def default_device() -> torch.device:
+    """CUDA when available, otherwise the CPU."""
+    return torch.device("cuda" if torch.cuda.is_available() else "cpu")
 
 
 class KinDynComputations(KinDynBase[torch.Tensor]):
     """Floating-base kinematics and dynamics computations using PyTorch.
 
-    Operates directly on native ``torch.Tensor`` values and is fully compatible
-    with ``torch.compile(..., fullgraph=True)`` and autograd.
+    Compatible with autograd and ``torch.compile(..., fullgraph=True)``.
     """
 
     def __init__(
@@ -24,28 +29,20 @@ class KinDynComputations(KinDynBase[torch.Tensor]):
         device: torch.device | str | None = None,
         dtype: torch.dtype = torch.float32,
         root_link: str | None = None,
-        gravity: Any = None,
+        gravity: Any = DEFAULT_GRAVITY,
     ) -> None:
-        """Initialize PyTorch kinematics and dynamics computations.
-
+        """
         Args:
             urdfstring (Any): Path/string of a URDF, a MuJoCo MjModel, or a USD description.
-            joints_name_list (list[str] | None, optional): List of actuated joint names.
-            device (torch.device | str | None, optional): Target PyTorch device.
-                Defaults to CUDA when available, otherwise CPU.
-            dtype (torch.dtype, optional): Floating-point dtype. Defaults to ``torch.float32``.
-            root_link (str | None, optional): Link to use as floating base.
-            gravity (Any, optional): 6D gravity vector. Defaults to standard Earth gravity.
+            joints_name_list (list[str] | None, optional): Actuated joints. Defaults to all
+                the non-fixed joints.
+            device (torch.device | str | None, optional): Defaults to CUDA when available,
+                otherwise CPU.
+            dtype (torch.dtype, optional): Floating-point dtype.
+            root_link (str | None, optional): Link to use as floating base. Defaults to the
+                link without a parent.
+            gravity (Any, optional): 6D gravity vector.
         """
-        resolved_device = (
-            (torch.device("cuda") if torch.cuda.is_available() else torch.device("cpu"))
-            if device is None
-            else torch.device(device)
-        )
-        super().__init__(
-            urdfstring=urdfstring,
-            math=SpatialMath(dtype=dtype, device=resolved_device),
-            joints_name_list=joints_name_list,
-            root_link=root_link,
-            gravity=gravity,
-        )
+        math = SpatialMath(dtype, device or default_device())
+        factory = build_model_factory(urdfstring, math)
+        super().__init__(factory, joints_name_list, root_link, gravity)

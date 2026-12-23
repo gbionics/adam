@@ -22,3 +22,4 @@ dependencies:
   - liecasadi
   - mujoco
   - robot_descriptions
+  - trimesh
