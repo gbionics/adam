@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import functools
 from collections.abc import Sequence
 from types import ModuleType
@@ -40,6 +41,10 @@ class ArrayOps(Generic[ArrayT]):
 
     def __init__(self, dtype: Any = None) -> None:
         self.dtype = dtype
+
+    def preserve_dtype(self) -> contextlib.AbstractContextManager:
+        """Context in which the operations preserve ``dtype``."""
+        return contextlib.nullcontext()
 
     # --- Creation ---
 

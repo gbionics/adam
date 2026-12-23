@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from typing import Any, Final, Generic, TypeVar
 
 from adam.core.constants import Representations
@@ -25,7 +26,8 @@ class KinDynBase(Generic[OutT]):
     ) -> None:
         self._factory = factory
         self._math = factory.math
-        model = Model.build(factory, joints_name_list, root_link)
+        with self._math.preserve_dtype():
+            model = Model.build(factory, joints_name_list, root_link)
         self.rbdalgos = RBDAlgorithms(model=model, math=self._math)
         self.g = self._math.as_vector(gravity)
 
@@ -89,6 +91,11 @@ class KinDynBase(Generic[OutT]):
         """
         return value
 
+    def _evaluate(self, method: Callable[..., Any], *args: Any) -> OutT:
+        """Evaluate an algorithm in the precision of the model."""
+        with self._math.preserve_dtype():
+            return self._to_native(method(*args))
+
     def set_frame_velocity_representation(
         self, representation: Representations
     ) -> None:
@@ -105,9 +112,10 @@ class KinDynBase(Generic[OutT]):
         Args:
             root_link (str): Name of the link to use as the new floating base.
         """
-        self.rbdalgos.model = Model.build(
-            self._factory, self.model.actuated_joints, root_link
-        )
+        with self._math.preserve_dtype():
+            self.rbdalgos.model = Model.build(
+                self._factory, self.model.actuated_joints, root_link
+            )
 
     def mass_matrix(self, base_transform: Any, joint_positions: Any) -> OutT:
         """Returns the Mass Matrix computed with CRBA.
@@ -119,8 +127,8 @@ class KinDynBase(Generic[OutT]):
         Returns:
             Mass matrix of shape ``(..., 6 + NDoF, 6 + NDoF)``.
         """
-        return self._to_native(
-            self.rbdalgos.mass_matrix(base_transform, joint_positions)
+        return self._evaluate(
+            self.rbdalgos.mass_matrix, base_transform, joint_positions
         )
 
     def centroidal_momentum_matrix(
@@ -135,8 +143,8 @@ class KinDynBase(Generic[OutT]):
         Returns:
             Centroidal momentum matrix of shape ``(..., 6, 6 + NDoF)``.
         """
-        return self._to_native(
-            self.rbdalgos.centroidal_momentum_matrix(base_transform, joint_positions)
+        return self._evaluate(
+            self.rbdalgos.centroidal_momentum_matrix, base_transform, joint_positions
         )
 
     def forward_kinematics(
@@ -152,8 +160,8 @@ class KinDynBase(Generic[OutT]):
         Returns:
             Homogeneous transform from ``frame`` to world frame of shape ``(..., 4, 4)``.
         """
-        return self._to_native(
-            self.rbdalgos.forward_kinematics(frame, base_transform, joint_positions)
+        return self._evaluate(
+            self.rbdalgos.forward_kinematics, frame, base_transform, joint_positions
         )
 
     def link_poses(self, base_transform: Any, joint_positions: Any) -> dict[str, OutT]:
@@ -166,12 +174,9 @@ class KinDynBase(Generic[OutT]):
         Returns:
             dict[str, Any]: Homogeneous transforms keyed by link name.
         """
-        return {
-            name: self._to_native(transform)
-            for name, transform in self.rbdalgos.link_poses(
-                base_transform, joint_positions
-            ).items()
-        }
+        with self._math.preserve_dtype():
+            poses = self.rbdalgos.link_poses(base_transform, joint_positions)
+        return {name: self._to_native(pose) for name, pose in poses.items()}
 
     def jacobian(self, frame: str, base_transform: Any, joint_positions: Any) -> OutT:
         """Returns the floating-base Jacobian relative to ``frame``.
@@ -184,8 +189,8 @@ class KinDynBase(Generic[OutT]):
         Returns:
             Jacobian matrix of shape ``(..., 6, 6 + NDoF)``.
         """
-        return self._to_native(
-            self.rbdalgos.jacobian(frame, base_transform, joint_positions)
+        return self._evaluate(
+            self.rbdalgos.jacobian, frame, base_transform, joint_positions
         )
 
     def relative_jacobian(self, frame: str, joint_positions: Any) -> OutT:
@@ -198,7 +203,7 @@ class KinDynBase(Generic[OutT]):
         Returns:
             Relative Jacobian matrix of shape ``(..., 6, NDoF)``.
         """
-        return self._to_native(self.rbdalgos.relative_jacobian(frame, joint_positions))
+        return self._evaluate(self.rbdalgos.relative_jacobian, frame, joint_positions)
 
     def jacobian_dot(
         self,
@@ -220,10 +225,13 @@ class KinDynBase(Generic[OutT]):
         Returns:
             Time derivative of the Jacobian of shape ``(..., 6, 6 + NDoF)``.
         """
-        return self._to_native(
-            self.rbdalgos.jacobian_dot(
-                frame, base_transform, joint_positions, base_velocity, joint_velocities
-            )
+        return self._evaluate(
+            self.rbdalgos.jacobian_dot,
+            frame,
+            base_transform,
+            joint_positions,
+            base_velocity,
+            joint_velocities,
         )
 
     def CoM_position(self, base_transform: Any, joint_positions: Any) -> OutT:
@@ -236,8 +244,8 @@ class KinDynBase(Generic[OutT]):
         Returns:
             3D Center of Mass position vector of shape ``(..., 3)``.
         """
-        return self._to_native(
-            self.rbdalgos.CoM_position(base_transform, joint_positions)
+        return self._evaluate(
+            self.rbdalgos.CoM_position, base_transform, joint_positions
         )
 
     def CoM_jacobian(self, base_transform: Any, joint_positions: Any) -> OutT:
@@ -250,8 +258,8 @@ class KinDynBase(Generic[OutT]):
         Returns:
             CoM Jacobian matrix of shape ``(..., 3, 6 + NDoF)``.
         """
-        return self._to_native(
-            self.rbdalgos.CoM_jacobian(base_transform, joint_positions)
+        return self._evaluate(
+            self.rbdalgos.CoM_jacobian, base_transform, joint_positions
         )
 
     def bias_force(
@@ -272,14 +280,13 @@ class KinDynBase(Generic[OutT]):
         Returns:
             Generalized bias force vector of shape ``(..., 6 + NDoF)``.
         """
-        return self._to_native(
-            self.rbdalgos.rnea(
-                base_transform,
-                joint_positions,
-                base_velocity,
-                joint_velocities,
-                self.g,
-            )
+        return self._evaluate(
+            self.rbdalgos.rnea,
+            base_transform,
+            joint_positions,
+            base_velocity,
+            joint_velocities,
+            self.g,
         )
 
     def coriolis_term(
@@ -300,14 +307,13 @@ class KinDynBase(Generic[OutT]):
         Returns:
             Generalized Coriolis force vector of shape ``(..., 6 + NDoF)``.
         """
-        return self._to_native(
-            self.rbdalgos.rnea(
-                base_transform,
-                joint_positions,
-                base_velocity,
-                joint_velocities,
-                self._math.zeros(6),
-            )
+        return self._evaluate(
+            self.rbdalgos.rnea,
+            base_transform,
+            joint_positions,
+            base_velocity,
+            joint_velocities,
+            self._math.zeros(6),
         )
 
     def gravity_term(self, base_transform: Any, joint_positions: Any) -> OutT:
@@ -320,14 +326,13 @@ class KinDynBase(Generic[OutT]):
         Returns:
             Generalized gravity force vector of shape ``(..., 6 + NDoF)``.
         """
-        return self._to_native(
-            self.rbdalgos.rnea(
-                base_transform,
-                joint_positions,
-                self._math.zeros(6),
-                self._math.zeros(self.NDoF),
-                self.g,
-            )
+        return self._evaluate(
+            self.rbdalgos.rnea,
+            base_transform,
+            joint_positions,
+            self._math.zeros(6),
+            self._math.zeros(self.NDoF),
+            self.g,
         )
 
     def aba(
@@ -353,16 +358,15 @@ class KinDynBase(Generic[OutT]):
         Returns:
             Generalized accelerations ``(base_acc, joint_qdd)`` of shape ``(..., 6 + NDoF)``.
         """
-        return self._to_native(
-            self.rbdalgos.aba(
-                base_transform,
-                joint_positions,
-                base_velocity,
-                joint_velocities,
-                joint_torques,
-                self.g,
-                external_wrenches,
-            )
+        return self._evaluate(
+            self.rbdalgos.aba,
+            base_transform,
+            joint_positions,
+            base_velocity,
+            joint_velocities,
+            joint_torques,
+            self.g,
+            external_wrenches,
         )
 
     def get_total_mass(self) -> OutT:
@@ -371,4 +375,4 @@ class KinDynBase(Generic[OutT]):
         Returns:
             Scalar total mass of the robot.
         """
-        return self._to_native(self.rbdalgos.get_total_mass())
+        return self._evaluate(self.rbdalgos.get_total_mass)

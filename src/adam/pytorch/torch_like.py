@@ -22,6 +22,10 @@ class SpatialMath(_SpatialMath[torch.Tensor]):
         self.device = torch.device(device)
         super().__init__(dtype)
 
+    def preserve_dtype(self) -> torch.autocast:
+        # Autocast would run the matrix products in 16 bits.
+        return torch.autocast(self.device.type, enabled=False)
+
     def asarray(self, x: Any) -> torch.Tensor:
         # Sequences are stacked so that tensor entries keep their autograd history.
         if isinstance(x, (list, tuple)):
