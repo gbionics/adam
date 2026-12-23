@@ -38,6 +38,7 @@ class IDynFunctionValues:
     bias_force: np.ndarray
     coriolis_term: np.ndarray
     gravity_term: np.ndarray
+    inverse_dynamics: np.ndarray
 
 
 @dataclasses.dataclass
@@ -86,6 +87,10 @@ KINDYN_METHODS = {
     "bias_force": lambda kd, H, s, v, sd, tau: kd.bias_force(H, s, v, sd),
     "coriolis_term": lambda kd, H, s, v, sd, tau: kd.coriolis_term(H, s, v, sd),
     "gravity_term": lambda kd, H, s, v, sd, tau: kd.gravity_term(H, s),
+    # The velocities and the torques are also used as accelerations and wrenches.
+    "inverse_dynamics": lambda kd, H, s, v, sd, tau: (
+        kd.inverse_dynamics(H, s, v, sd, v, tau, {"l_sole": v})
+    ),
     "aba": lambda kd, H, s, v, sd, tau: kd.aba(H, s, v, sd, tau),
     # The base velocity is also used as wrench, to cover the gradient of the latter.
     "aba_external_wrenches": lambda kd, H, s, v, sd, tau: (
@@ -323,6 +328,27 @@ def compute_idyntree_values(
         )
     )
 
+    # inverse_dynamics
+    # the velocities are also used as accelerations
+    kin_dyn.setRobotState(
+        state.H, state.joints_pos, state.base_vel, state.joints_vel, state.gravity
+    )
+    idyn_inverse_dynamics = idyntree.FreeFloatingGeneralizedTorques(kin_dyn.model())
+    no_wrenches = idyntree.LinkWrenches(kin_dyn.model())
+    no_wrenches.zero()
+    assert kin_dyn.inverseDynamics(
+        idyntree.Vector6(state.base_vel),
+        idyntree.VectorDynSize(state.joints_vel),
+        no_wrenches,
+        idyn_inverse_dynamics,
+    )
+    idyn_inverse_dynamics = np.concatenate(
+        (
+            idyn_inverse_dynamics.baseWrench().toNumPy(),
+            idyn_inverse_dynamics.jointTorques().toNumPy(),
+        )
+    )
+
     return IDynFunctionValues(
         mass_matrix=idyn_mass_matrix,
         centroidal_momentum_matrix=idyn_cmm,
@@ -338,6 +364,7 @@ def compute_idyntree_values(
         bias_force=idyn_bias_force,
         coriolis_term=idyn_coriolis_term,
         gravity_term=idyn_gravity_term,
+        inverse_dynamics=idyn_inverse_dynamics,
     )
 
 

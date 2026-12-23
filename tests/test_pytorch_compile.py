@@ -80,6 +80,7 @@ def test_torch_compile_fullgraph_all_methods(kd_cpu, batch):
         (kd_cpu.bias_force, (H, s, vb, sd)),
         (kd_cpu.coriolis_term, (H, s, vb, sd)),
         (kd_cpu.gravity_term, (H, s)),
+        (kd_cpu.inverse_dynamics, (H, s, vb, sd, vb, tau)),
         (kd_cpu.aba, (H, s, vb, sd, tau)),
     ]
 

@@ -187,11 +187,17 @@ Used in forward dynamics.
 
 **Recursive Newton-Euler Algorithm (RNEA)**
 
-Computes Coriolis, centrifugal, and gravity effects:
+Computes forces given accelerations, i.e. the inverse dynamics:
 
 .. math::
 
-    h(q, \nu) = C(q,\nu) + g(q) = \text{RNEA}(q, \nu)
+    \tau = \text{RNEA}(q, \nu, \dot{\nu}, f_{ext})
+
+With zero accelerations it computes Coriolis, centrifugal, and gravity effects:
+
+.. math::
+
+    h(q, \nu) = C(q,\nu) + g(q) = \text{RNEA}(q, \nu, 0)
 
 **Composite Rigid Body Algorithm (CRBA)**
 

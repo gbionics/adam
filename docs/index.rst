@@ -34,7 +34,7 @@ Core Features
 **Dynamics**
   - Mass matrix computed via Composite Rigid Body Algorithm (CRBA)
   - Bias forces (Coriolis and centrifugal forces + gravity term) computed via Recursive Newton-Euler Algorithm (RNEA)
-  - Articulated Body Algorithm (ABA)
+  - Inverse dynamics computed via RNEA, forward dynamics via Articulated Body Algorithm (ABA)
 
 **Centroidal Dynamics**
   - Centroidal momentum matrix via the Composite Rigid Body Algorithm

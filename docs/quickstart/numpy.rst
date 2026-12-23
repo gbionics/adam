@@ -75,6 +75,18 @@ Common Operations
     h = kinDyn.bias_force(w_H_b, joints, base_vel, joints_vel)
     print(f"Bias force: {h}")
 
+**Inverse Dynamics**
+
+.. code-block:: python
+
+    base_acc = np.zeros(6)
+    joints_acc = np.zeros(len(joints_name_list))
+
+    forces = kinDyn.inverse_dynamics(
+        w_H_b, joints, base_vel, joints_vel, base_acc, joints_acc
+    )
+    print(f"Base wrench: {forces[:6]}, joint torques: {forces[6:]}")
+
 Loading from MuJoCo
 -------------------
 

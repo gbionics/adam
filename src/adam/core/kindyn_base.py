@@ -286,6 +286,8 @@ class KinDynBase(Generic[OutT]):
             joint_positions,
             base_velocity,
             joint_velocities,
+            self._math.zeros(6),
+            self._math.zeros(self.NDoF),
             self.g,
         )
 
@@ -314,6 +316,8 @@ class KinDynBase(Generic[OutT]):
             base_velocity,
             joint_velocities,
             self._math.zeros(6),
+            self._math.zeros(self.NDoF),
+            self._math.zeros(6),
         )
 
     def gravity_term(self, base_transform: Any, joint_positions: Any) -> OutT:
@@ -332,7 +336,51 @@ class KinDynBase(Generic[OutT]):
             joint_positions,
             self._math.zeros(6),
             self._math.zeros(self.NDoF),
+            self._math.zeros(6),
+            self._math.zeros(self.NDoF),
             self.g,
+        )
+
+    def inverse_dynamics(
+        self,
+        base_transform: Any,
+        joint_positions: Any,
+        base_velocity: Any,
+        joint_velocities: Any,
+        base_acceleration: Any,
+        joint_accelerations: Any,
+        external_wrenches: dict[str, Any] | None = None,
+    ) -> OutT:
+        """Returns the forces producing the given accelerations, via RNEA.
+
+        It is the inverse of :meth:`aba`, and it is cheaper than evaluating
+        ``M(q) nu_dot + h(q, nu)`` from the mass matrix and the bias force.
+
+        Args:
+            base_transform: Homogeneous transform from base to world frame.
+            joint_positions: Joint positions vector (optionally batched).
+            base_velocity: 6D base spatial velocity.
+            joint_velocities: Joint velocities vector.
+            base_acceleration: Derivative of ``base_velocity``.
+            joint_accelerations: Joint accelerations vector.
+            external_wrenches (dict[str, Any] | None, optional): External 6D wrenches
+                keyed by frame name. Defaults to ``None``.
+
+        Returns:
+            Generalized forces ``(base_wrench, joint_torques)`` of shape ``(..., 6 + NDoF)``.
+            The base wrench is zero when the accelerations are consistent with the external
+            wrenches.
+        """
+        return self._evaluate(
+            self.rbdalgos.rnea,
+            base_transform,
+            joint_positions,
+            base_velocity,
+            joint_velocities,
+            base_acceleration,
+            joint_accelerations,
+            self.g,
+            external_wrenches,
         )
 
     def aba(

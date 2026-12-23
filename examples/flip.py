@@ -130,9 +130,10 @@ def planar_functions() -> tuple[cs.Function, cs.Function, cs.Function, float]:
 
     # Sᵀ (M S ÿ + h) - Jᵀ f, equal to [0; τ]
     velocity = VELOCITY_FROM_PLANAR @ dy
-    mass_matrix = kin_dyn.mass_matrix_fun()(base, q)
-    bias_force = kin_dyn.bias_force_fun()(base, q, velocity[:6], velocity[6:])
-    generalized_force = mass_matrix @ (VELOCITY_FROM_PLANAR @ ddy) + bias_force
+    acceleration = VELOCITY_FROM_PLANAR @ ddy
+    generalized_force = kin_dyn.inverse_dynamics(
+        base, q, velocity[:6], velocity[6:], acceleration[:6], acceleration[6:]
+    )
     residual = (
         VELOCITY_FROM_PLANAR.T @ generalized_force - cs.jacobian(foot, y).T @ force
     )

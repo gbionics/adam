@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from typing import Any, Generic
 
 from adam.core.array_ops import ArrayT
@@ -485,45 +485,64 @@ class RBDAlgorithms(Generic[ArrayT]):
 
     # --- Dynamics ---
 
+    def _external_wrenches(
+        self, external_wrenches: dict[str, Any] | None, H: ArrayT, q: ArrayT
+    ) -> Iterator[tuple[int, ArrayT]]:
+        """Index of the loaded bodies, and wrenches in body coordinates."""
+        math = self.math
+        adjoint, _, _ = self._adjoints()
+        for frame, wrench in (external_wrenches or {}).items():
+            i, body_H_frame = self.model.attachment(frame)
+            C_X_L = adjoint(self.forward_kinematics(frame, H, q))
+            C_X_body = C_X_L @ math.adjoint_inverse(body_H_frame)
+            yield i, math.mxv(math.mT(C_X_body), math.as_vector(wrench))
+
     def rnea(
         self,
         base_transform: Any,
         joint_positions: Any,
         base_velocity: Any,
         joint_velocities: Any,
+        base_acceleration: Any,
+        joint_accelerations: Any,
         g: Any,
+        external_wrenches: dict[str, Any] | None = None,
     ) -> ArrayT:
-        r"""Compute the generalized bias forces.
+        r"""Compute the floating-base inverse dynamics.
 
-        Implements the Recursive Newton-Euler Algorithm (RNEA) with zero generalized
-        accelerations, in :attr:`frame_velocity_representation`, and no external wrenches.
-        A zero ``g`` yields the Coriolis term, zero velocities yield the gravity term.
+        Implements the Recursive Newton-Euler Algorithm (RNEA), in
+        :attr:`frame_velocity_representation`. It returns the generalized forces producing the
+        given accelerations
 
         .. math::
 
-            h(q, \nu) = C(q, \nu) \nu + g(q)
+            \begin{bmatrix} f_B \\ \tau \end{bmatrix} =
+                M(q) \dot{\nu} + C(q, \nu) \nu + g(q) - \sum_k J_k^\top f_k
+
+        Zero accelerations yield the bias forces, with a zero ``g`` the Coriolis term, and zero
+        velocities too the gravity term.
 
         The outward pass computes velocities, accelerations and forces of the bodies
 
         .. math::
 
             v_i &= X_i v_{p(i)} + S_i \dot{s}_i \\
-            a_i &= X_i a_{p(i)} + v_i \times S_i \dot{s}_i \\
-            f_i &= I_i a_i + v_i \times^* I_i v_i
+            a_i &= X_i a_{p(i)} + v_i \times S_i \dot{s}_i + S_i \ddot{s}_i \\
+            f_i &= I_i a_i + v_i \times^* I_i v_i - f^{ext}_i
 
         starting from the base, where gravity enters as a fictitious acceleration
 
         .. math::
 
             v_0 = {}^B X_C \, v_B, \qquad
-            a_0 = - {}^B X_C \, {}^C \dot{X}_B \, v_0 - {}^B g
+            a_0 = {}^B X_C \, (\dot{v}_B - {}^C \dot{X}_B \, v_0) - {}^B g
 
         The inward pass projects the forces accumulated from the leaves
 
         .. math::
 
             f_{p(i)} \mathrel{+}= X_i^\top f_i, \qquad
-            h_i = S_i^\top f_i, \qquad h_B = {}^B X_C^\top f_0
+            \tau_i = S_i^\top f_i, \qquad f_B = {}^B X_C^\top f_0
 
         Args:
             base_transform: Homogeneous transform(s) from base to world frame of shape
@@ -532,38 +551,52 @@ class RBDAlgorithms(Generic[ArrayT]):
             base_velocity: 6D base velocity vector(s) of shape ``(..., 6)`` in
                 :attr:`frame_velocity_representation`.
             joint_velocities: Joint velocity vector(s) of shape ``(..., NDoF)``.
+            base_acceleration: Derivative of ``base_velocity``, of shape ``(..., 6)``.
+            joint_accelerations: Joint acceleration vector(s) of shape ``(..., NDoF)``.
             g: 6D gravity acceleration in world coordinates of shape ``(..., 6)``, e.g.
                 ``[0, 0, -9.80665, 0, 0, 0]``.
+            external_wrenches (dict[str, Any] | None, optional): 6D wrench(es) of shape
+                ``(..., 6)`` keyed by link or frame name, dual to the frame velocity in
+                :attr:`frame_velocity_representation`.
 
         Returns:
-            ArrayT: Generalized bias forces of shape ``(..., 6 + NDoF)``.
+            ArrayT: Generalized forces ``[base, joints]`` of shape ``(..., 6 + NDoF)``.
         """
         math = self.math
         bodies = self.model.bodies
         H = math.asarray(base_transform)
+        q = math.as_vector(joint_positions)
         nu_base = math.as_vector(base_velocity)
         q_dot = math.as_vector(joint_velocities)
+        nu_dot_base = math.as_vector(base_acceleration)
+        q_ddot = math.as_vector(joint_accelerations)
         _, adjoint_derivative, adjoint_inverse = self._adjoints()
         B_X_C = adjoint_inverse(H)
 
-        X = self._joint_transforms(math.as_vector(joint_positions))
+        X = self._joint_transforms(q)
         v = [math.mxv(B_X_C, nu_base)]
         bias = math.mxv(adjoint_derivative(H, nu_base), v[0])
         gravity = math.mxv(math.adjoint_mixed_inverse(H), math.as_vector(g))
-        a = [-gravity - math.mxv(B_X_C, bias)]
+        a = [math.mxv(B_X_C, nu_dot_base - bias) - gravity]
         for i, body in enumerate(bodies[1:], start=1):
             dof = body.joint.idx
-            v_joint = math.mxv(
-                body.joint.motion_subspace(), math.segment(q_dot, dof, dof + 1)
-            )
+            S = body.joint.motion_subspace()
+            v_joint = math.mxv(S, math.segment(q_dot, dof, dof + 1))
+            a_joint = math.mxv(S, math.segment(q_ddot, dof, dof + 1))
             v.append(math.mxv(X[i], v[body.parent]) + v_joint)
-            a.append(math.mxv(X[i], a[body.parent]) + math.spatial_cross(v[i], v_joint))
+            a.append(
+                math.mxv(X[i], a[body.parent])
+                + math.spatial_cross(v[i], v_joint)
+                + a_joint
+            )
 
         f = [
             math.mxv(body.inertia, a_i)
             + math.spatial_cross_star(v_i, math.mxv(body.inertia, v_i))
             for body, v_i, a_i in zip(bodies, v, a)
         ]
+        for i, wrench in self._external_wrenches(external_wrenches, H, q):
+            f[i] = f[i] - wrench
         tau = [math.zeros(1)] * self.NDoF
         for i in range(len(bodies) - 1, 0, -1):
             joint, parent = bodies[i].joint, bodies[i].parent
@@ -666,11 +699,8 @@ class RBDAlgorithms(Generic[ArrayT]):
             math.spatial_cross_star(v_i, math.mxv(I_i, v_i))
             for I_i, v_i in zip(inertia, v)
         ]
-        for frame, wrench in (external_wrenches or {}).items():
-            i, body_H_frame = self.model.attachment(frame)
-            C_X_L = adjoint(self.forward_kinematics(frame, H, q))
-            C_X_body = C_X_L @ math.adjoint_inverse(body_H_frame)
-            bias[i] = bias[i] - math.mxv(math.mT(C_X_body), math.as_vector(wrench))
+        for i, wrench in self._external_wrenches(external_wrenches, H, q):
+            bias[i] = bias[i] - wrench
 
         # Inward pass: articulated inertias and bias forces.
         gains: list[Any] = [None] * len(bodies)
