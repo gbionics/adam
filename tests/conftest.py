@@ -3,6 +3,10 @@ import logging
 import os
 from itertools import product
 
+# By default JAX reserves 75% of the GPU, which the tests share with PyTorch. It must be
+# set before JAX is initialized.
+os.environ.setdefault("XLA_PYTHON_CLIENT_PREALLOCATE", "false")
+
 import icub_models
 import idyntree.bindings as idyntree
 import numpy as np
