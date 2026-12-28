@@ -10,6 +10,9 @@ from liecasadi import SE3, SO3
 
 from adam.casadi.computations import KinDynComputations
 
+# Opti parameters must be finite. The solvers consider unbounded a value this large.
+_INFINITE_BOUND = 1e20
+
 
 class TargetType(Enum):
     """Type of IK target supported by the solver."""
@@ -77,7 +80,10 @@ class InverseKinematics:
         self.cost_terms: list[cs.MX] = []
         self._problem_built = False
         self._cached_sol = None
+        self.joint_position_target: cs.MX | None = None
+        self._warm_start = False
         self.joint_limits_active = joint_limits_active
+        self._joint_limits: tuple[cs.MX, cs.MX] | None = None
         self.set_default_joint_limit_constraints()
 
         self.opti.solver("ipopt", solver_settings or {"ipopt": {"print_level": 0}})
@@ -160,10 +166,23 @@ class InverseKinematics:
         self._ensure_graph_modifiable()
         if len(lower_bounds) != self.ndof or len(upper_bounds) != self.ndof:
             raise ValueError("Bounds must match the number of degrees of freedom")
-        for i in range(self.ndof):
+        for i, bounds in enumerate(zip(lower_bounds, upper_bounds)):
+            self._set_joint_bounds(i, *bounds)
+
+    def _set_joint_bounds(self, idx: int, lower: float, upper: float):
+        """Replace the bounds of a joint. They are parameters of a single constraint."""
+        if self._joint_limits is None:
+            lower_bounds = self.opti.parameter(self.ndof)
+            upper_bounds = self.opti.parameter(self.ndof)
+            self.opti.set_value(lower_bounds, np.full(self.ndof, -_INFINITE_BOUND))
+            self.opti.set_value(upper_bounds, np.full(self.ndof, _INFINITE_BOUND))
             self.opti.subject_to(
-                self.opti.bounded(lower_bounds[i], self.joint_pos[i], upper_bounds[i])
+                self.opti.bounded(lower_bounds, self.joint_pos, upper_bounds)
             )
+            self._joint_limits = lower_bounds, upper_bounds
+        for bounds, value in zip(self._joint_limits, (lower, upper)):
+            value = np.clip(value, -_INFINITE_BOUND, _INFINITE_BOUND)
+            self.opti.set_value(bounds[idx], value)
 
     def set_joint_limit(self, joint_name: str, lower_limit: float, upper_limit: float):
         """Set custom joint limits for a specific joint for the optimization problem.
@@ -177,9 +196,7 @@ class InverseKinematics:
         if joint_name not in self.joints_list:
             raise ValueError(f"Joint '{joint_name}' not found in joints list")
         idx = self.joints_list.index(joint_name)
-        self.opti.subject_to(
-            self.opti.bounded(lower_limit, self.joint_pos[idx], upper_limit)
-        )
+        self._set_joint_bounds(idx, lower_limit, upper_limit)
 
     def add_target_position(
         self,
@@ -387,8 +404,10 @@ class InverseKinematics:
         Args:
             weight (float): Weight for the regularization term.
         """
-        self.joint_position_target = self.opti.parameter(self.ndof)
-        self.opti.set_value(self.joint_position_target, np.zeros(self.ndof))
+        self._ensure_graph_modifiable()
+        if self.joint_position_target is None:  # Shared by all the terms.
+            self.joint_position_target = self.opti.parameter(self.ndof)
+            self.opti.set_value(self.joint_position_target, np.zeros(self.ndof))
         self.cost_terms.append(
             weight * cs.sumsqr(self.joint_pos - self.joint_position_target)
         )
@@ -471,16 +490,21 @@ class InverseKinematics:
         self.opti.set_initial(self.base_pos, pos)
         self.opti.set_initial(self.base_quat, quat)
         self.opti.set_initial(self.joint_pos, joint_values)
+        self._warm_start = False
 
     def solve(self):
-        """Solve the optimization problem."""
+        """Solve the optimization problem.
+
+        The solution is the initial guess of the next call, unless
+        :meth:`set_initial_guess` provides another one.
+        """
         if not self._problem_built:
             self._finalize_problem()
-        if self._cached_sol is not None:
-            # Warm-start
+        if self._cached_sol is not None and self._warm_start:
             for variable in (self.base_pos, self.base_quat, self.joint_pos):
                 self.opti.set_initial(variable, self._cached_sol.value(variable))
         self._cached_sol = self.opti.solve()
+        self._warm_start = True
 
     def get_solution(self):
         """Get the solution of the optimization problem.
@@ -497,7 +521,7 @@ class InverseKinematics:
         quat = self._cached_sol.value(self.base_quat)
         joints = self._cached_sol.value(self.joint_pos)
         H = SE3.from_position_quaternion(pos, quat).as_matrix()  # 4x4 numpy
-        return np.array(H), np.array(joints)
+        return np.array(H), np.reshape(joints, self.ndof)
 
     def base_transform(self):
         """Symbolic 4x4 transform of the floating base."""

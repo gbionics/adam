@@ -6,6 +6,7 @@ import pytest
 from scipy.spatial.transform import Rotation
 
 from adam.casadi import KinDynComputations as CasadiKinDyn
+from adam.casadi.inverse_kinematics import InverseKinematics
 from adam.numpy import KinDynComputations
 from adam.parametric.numpy import KinDynComputationsParametric
 
@@ -84,6 +85,96 @@ def test_batch_of_joint_positions_on_the_base_link():
     assert kindyn.forward_kinematics("base", np.eye(4), q).shape == (5, 4, 4)
     poses = kindyn.link_poses(np.eye(4), q)
     assert {pose.shape for pose in poses.values()} == {(5, 4, 4)}
+
+
+# --- Inverse kinematics ---
+
+
+def _ik(urdf: str) -> InverseKinematics:
+    settings = {"ipopt": {"print_level": 0}, "print_time": False}
+    ik = InverseKinematics(urdf, ["joint"], solver_settings=settings)
+    ik.add_target_pose("base", weight=100.0)
+    ik.add_target_orientation("child")
+    return ik
+
+
+def _aim(ik: InverseKinematics, angle: float) -> None:
+    ik.update_target_orientation("child", Rotation.from_euler("y", angle).as_matrix())
+
+
+@pytest.mark.parametrize(
+    "urdf",
+    [_urdf("continuous", '<limit effort="3" velocity="4"/>'), _urdf("continuous", "")],
+)
+def test_ik_moves_continuous_joints(urdf):
+    ik = _ik(urdf)
+    _aim(ik, 0.5)
+    ik.solve()
+    _, q = ik.get_solution()
+    assert q.shape == (1,)
+    assert q == pytest.approx([0.5], abs=1e-3)
+
+
+def test_ik_supports_infinite_limits():
+    ik = InverseKinematics(
+        _urdf("prismatic", ""), ["joint"], solver_settings={"ipopt.print_level": 0}
+    )
+    ik.add_target_pose("base", weight=100.0)
+    ik.add_target_position("child")
+    ik.update_target_position("child", np.array([0.0, 3.0, 1.0]))
+    ik.solve()
+    assert ik.get_solution()[1] == pytest.approx([3.0], abs=1e-3)
+
+
+def test_ik_joint_limits_are_replaced():
+    ik = _ik(_urdf(limit='<limit lower="-0.1" upper="0.1" effort="1" velocity="1"/>'))
+    ik.set_joint_limits([-1.0], [1.0])
+    _aim(ik, 0.5)
+    ik.solve()
+    assert ik.get_solution()[1] == pytest.approx([0.5], abs=1e-3)
+
+    ik = _ik(_urdf())
+    ik.set_joint_limit("joint", -0.2, 0.2)
+    _aim(ik, 0.5)
+    ik.solve()
+    assert ik.get_solution()[1] == pytest.approx([0.2], abs=1e-3)
+
+
+def test_ik_initial_guess_after_the_first_solution():
+    ik = _ik(_urdf())
+    guesses = []
+    solve = ik.opti.solve
+
+    def record_guess_and_solve():
+        guesses.append(ik.opti.debug.value(ik.joint_pos, ik.opti.initial()))
+        return solve()
+
+    ik.opti.solve = record_guess_and_solve
+    _aim(ik, 0.5)
+    ik.solve()
+    assert ik.get_opti().stats()["success"]
+    solution = ik.get_solution()[1][0]
+    ik.solve()
+    ik.set_initial_guess(np.eye(4), np.array([0.123]))
+    ik.solve()
+    assert guesses == pytest.approx([0.0, solution, 0.123])
+
+
+def test_ik_regularization_terms_share_the_target():
+    ik = InverseKinematics(_urdf(), ["joint"])
+    ik.add_target_pose("base")
+    ik.add_joint_regularization(1.0)
+    ik.add_joint_regularization(1.0)
+    ik.update_joint_regularization(np.array([0.5]))
+    ik.solve()
+    assert ik.get_solution()[1] == pytest.approx([0.5], abs=1e-3)
+
+
+def test_ik_regularization_cannot_be_added_after_the_first_solution():
+    ik = _ik(_urdf())
+    ik.solve()
+    with pytest.raises(RuntimeError):
+        ik.add_joint_regularization()
 
 
 # --- Parametric models ---
