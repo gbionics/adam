@@ -177,13 +177,6 @@ def test_aba(setup_test):
     assert residual == pytest.approx(0.0, abs=1e-4)
 
 
-@pytest.mark.xfail(
-    reason=(
-        "urdf-usd-converter currently preserves rotated inertial tensors using the "
-        "opposite URDF inertial-axis convention from adam/idyntree for this minimal case"
-    ),
-    strict=False,
-)
 def test_newton_usd_preserves_rotated_inertial_frame(tmp_path):
     urdf = """
     <robot name="rotated_inertia">

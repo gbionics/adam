@@ -47,7 +47,8 @@ test = [
   "casadi>=3.8.2",
   "torch",
   "viser",
-  "urdf-usd-converter",
+  # 0.3.0 fixes the principal axes of inertias with non-zero products.
+  "urdf-usd-converter>=0.3.0",
   # TODO: remove the pin when urdf-usd-converter supports tinyobjloader 2,
   # which has no ObjReader.
   "tinyobjloader==2.0.0rc13",
