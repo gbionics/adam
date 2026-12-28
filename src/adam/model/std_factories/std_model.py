@@ -80,6 +80,12 @@ class URDFModelFactory(StdModelFactory):
             root.remove(sensor)
         robot = urdf.URDF.from_xml_string(ET.tostring(root))
         _resolve_materials(robot)
+        mimics = [joint.name for joint in robot.joints if joint.mimic is not None]
+        if mimics:
+            warnings.warn(
+                f"The mimic elements are ignored: {mimics} are independent joints.",
+                stacklevel=2,
+            )
         super().__init__(robot.name, robot.links, robot.joints, math)
 
     def build_visuals(self, link: urdf.Link) -> list[Visual]:

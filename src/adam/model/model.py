@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import dataclasses
 import pathlib
+import warnings
 
 import numpy.typing as npt
 from prettytable import PrettyTable
@@ -68,9 +69,13 @@ class Model:
 
         if joints_name_list is None:
             joints_name_list = [j.name for j in joints.values() if j.type != "fixed"]
+        joints_name_list = list(joints_name_list)
+        if len(set(joints_name_list)) != len(joints_name_list):
+            raise ValueError(f"Duplicate names in the joint list: {joints_name_list}")
         unknown_joints = [name for name in joints_name_list if name not in joints]
         if unknown_joints:
             raise ValueError(f"{unknown_joints} are not in the robot model.")
+        _check_actuated_joints([joints[name] for name in joints_name_list])
         for idx, name in enumerate(joints_name_list):
             joints[name].idx = idx
 
@@ -128,6 +133,24 @@ class Model:
         from adam.model.conversions.usd import model_to_usd
 
         return model_to_usd(self, usd_output_path, robot_prim_path=robot_prim_path)
+
+
+def _check_actuated_joints(joints: list[Joint]) -> None:
+    """Reject the joints without a kinematic model, and warn about the fixed ones."""
+    supported = ("fixed", "prismatic", "revolute", "continuous")
+    unsupported = {j.name: j.type for j in joints if j.type not in supported}
+    if unsupported:
+        raise ValueError(
+            f"Unsupported types of the actuated joints: {unsupported}. Leave them out of "
+            "`joints_name_list` to lock them."
+        )
+    fixed = [joint.name for joint in joints if joint.type == "fixed"]
+    if fixed:
+        warnings.warn(
+            f"The actuated joints {fixed} are fixed: the mass matrix is singular and the "
+            "forward dynamics is not defined.",
+            stacklevel=2,
+        )
 
 
 def _lump_links(tree: Tree) -> tuple[list[Body], dict[str, tuple[int, npt.ArrayLike]]]:
