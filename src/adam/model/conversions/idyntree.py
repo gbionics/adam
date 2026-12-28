@@ -117,6 +117,7 @@ def to_idyntree_joint(
     output.setRestTransform(rest_transform)
     output.setAxis(axis, child_index, parent_index)
     if joint.type != "continuous":
+        output.enablePosLimits(True)
         output.setPosLimits(0, joint.limit.lower, joint.limit.upper)
     return output
 

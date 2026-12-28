@@ -196,6 +196,16 @@ def test_mujoco_visuals_use_the_material_color(mj_model):
 # --- Conversions ---
 
 
+def test_idyntree_conversion_enables_the_limits():
+    pytest.importorskip("idyntree.bindings")
+    from adam.model.conversions.idyntree import to_idyntree_model
+
+    model = to_idyntree_model(KinDynComputations(_urdf()).model)
+    joint = model.getJoint(0)
+    assert joint.hasPosLimits()
+    assert (joint.getMinPosLimit(0), joint.getMaxPosLimit(0)) == (-1, 2)
+
+
 @pytest.fixture
 def usd_stage():
     pytest.importorskip("pxr")
