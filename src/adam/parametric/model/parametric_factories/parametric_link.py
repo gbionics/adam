@@ -18,6 +18,10 @@ from adam.model.visuals import (
 )
 
 
+def _xyz_rpy(origin: urdf.Pose | None) -> list[float]:
+    return [0.0] * 6 if origin is None else [*origin.xyz, *origin.rpy]
+
+
 def _scale(geometry: VisualGeometry, multiplier: npt.ArrayLike) -> VisualGeometry:
     """Scale the length of a geometry (the height of a box, the radius of a sphere)."""
     match geometry:
@@ -53,19 +57,14 @@ def _principal_length(geometry: VisualGeometry, rpy: list[float]) -> npt.ArrayLi
 
 
 def _unit_mass_inertia(
-    geometry: VisualGeometry, rpy: list[float]
+    geometry: VisualGeometry,
 ) -> tuple[npt.ArrayLike, npt.ArrayLike, npt.ArrayLike]:
-    """Principal moments of inertia of a solid of unit mass."""
+    """Principal moments of inertia of a solid of unit mass, in the solid frame."""
     match geometry:
         case BoxVisualGeometry((x, y, z)):
             return (y**2 + z**2) / 12, (x**2 + z**2) / 12, (x**2 + y**2) / 12
         case CylinderVisualGeometry(radius, length):
             radial, axial = (3 * radius**2 + length**2) / 12, radius**2 / 2
-            roll, pitch, yaw = rpy
-            if pitch > 0:
-                return axial, radial, radial
-            if roll > 0 and pitch == yaw == 0:
-                return radial, axial, radial
             return radial, radial, axial
         case SphereVisualGeometry(radius):
             return (2 / 5 * radius**2,) * 3
@@ -92,20 +91,23 @@ class ParametricLink(Link):
         self.original_density = link.inertial.mass / _volume(nominal)
 
         # The solid grows along z, keeping fixed the end that is closer to the link origin.
-        x, y, z = link.visual.origin.xyz
-        rpy = link.visual.origin.rpy
-        self._nominal_length = _principal_length(nominal, rpy)
-        self._length = _principal_length(self._geometry, rpy)
-        side = -1 if z < 0 else 1
-        self._fixed_end = z - side * self._nominal_length / 2
-        if not isinstance(nominal, SphereVisualGeometry):
-            z = self._fixed_end + side * self._length / 2
-        self._center_z = z
+        x, y, z, *rpy = _xyz_rpy(link.visual.origin)
+        growth = _principal_length(self._geometry, rpy) - _principal_length(
+            nominal, rpy
+        )
+        if isinstance(nominal, SphereVisualGeometry):
+            # A sphere grows in every direction, about a fixed center.
+            self._lower_shift, self._upper_shift = -growth, growth
+        elif z < 0:
+            self._lower_shift, self._upper_shift = -growth, 0.0
+            z = z - growth / 2
+        else:
+            self._lower_shift, self._upper_shift = 0.0, growth
+            z = z + growth / 2
 
         mass = density * _volume(self._geometry)
         ixx, iyy, izz = (
-            math.asarray(mass * moment)
-            for moment in _unit_mass_inertia(self._geometry, rpy)
+            math.asarray(mass * moment) for moment in _unit_mass_inertia(self._geometry)
         )
         zero = math.asarray(0.0)
         self.inertial = Inertial(
@@ -117,14 +119,10 @@ class ParametricLink(Link):
         )
 
     def child_joint_origin(self, joint: urdf.Joint) -> Pose:
-        """Origin of a joint attached to this link, following the end it is close to."""
-        x, y, z = joint.origin.xyz
-        if z < 0:
-            z = z + self._nominal_length - self._length
-        else:
-            nominal_end = self._fixed_end + self._nominal_length
-            z = z - nominal_end + self._center_z + self._length / 2
-        return Pose.build([x, y, z], joint.origin.rpy, self.math)
+        """Origin of a joint attached to this link, following the end on its side."""
+        x, y, z, *rpy = _xyz_rpy(joint.origin)
+        z = z + (self._lower_shift if z < 0 else self._upper_shift)
+        return Pose.build([x, y, z], rpy, self.math)
 
     @property
     def visuals(self) -> list[Visual]:
