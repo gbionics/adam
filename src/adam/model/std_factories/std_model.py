@@ -79,6 +79,7 @@ class URDFModelFactory(StdModelFactory):
         for sensor in root.findall("sensor"):
             root.remove(sensor)
         robot = urdf.URDF.from_xml_string(ET.tostring(root))
+        _resolve_materials(robot)
         super().__init__(robot.name, robot.links, robot.joints, math)
 
     def build_visuals(self, link: urdf.Link) -> list[Visual]:
@@ -86,6 +87,16 @@ class URDFModelFactory(StdModelFactory):
             normalize_urdf_visual(visual, self.math, self.resource_roots)
             for visual in link.visuals
         ]
+
+
+def _resolve_materials(robot: urdf.URDF) -> None:
+    """Replace the materials referenced only by name with their definition."""
+    visuals = [visual for link in robot.links for visual in link.visuals]
+    materials = [*(visual.material for visual in visuals), *robot.materials]
+    defined = {m.name: m for m in materials if m is not None and m.color is not None}
+    for visual in visuals:
+        if visual.material is not None and visual.material.color is None:
+            visual.material = defined.get(visual.material.name, visual.material)
 
 
 def urdf_pose(xyz: np.ndarray, rotation: Rotation) -> urdf.Pose:

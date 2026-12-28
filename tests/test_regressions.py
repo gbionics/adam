@@ -33,3 +33,14 @@ def test_continuous_joint_with_limit_element_is_unbounded():
     limit = KinDynComputations(urdf).model.joints["joint"].limit
     assert limit.lower == -2 * np.pi and limit.upper == 2 * np.pi
     assert (limit.effort, limit.velocity) == (3, 4)
+
+
+def test_material_defined_at_robot_level():
+    kindyn = KinDynComputations(
+        _urdf(
+            visual='<visual><geometry><sphere radius="1"/></geometry>'
+            '<material name="blue"/></visual>',
+            extra='<material name="blue"><color rgba="0 0 1 1"/></material>',
+        )
+    )
+    assert kindyn.model.links["base"].visuals[0].material.rgba == (0, 0, 1, 1)
