@@ -29,6 +29,16 @@ class FramesConstraint(Enum):
     FIXED = auto()  # Fixed constraint (position + rotation)
 
 
+class RotationError(Enum):
+    """Squared distance between two rotations at an angle ``theta``.
+
+    The two agree for small angles, hence their weights are comparable.
+    """
+
+    CHORDAL = auto()  # 2 (1 - cos(theta)): bounded, flat close to 180 degrees
+    GEODESIC = auto()  # theta^2: in squared radians, its gradient grows with the angle
+
+
 @dataclasses.dataclass(frozen=True, slots=True)
 class Target:
     """Desired position and rotation of a frame, ``None`` where not constrained."""
@@ -38,9 +48,24 @@ class Target:
     param_rot: cs.MX | None
 
 
-def _rotation_error(R_a: cs.MX, R_b: cs.MX) -> cs.MX:
+def _chordal_error(R_a: cs.MX, R_b: cs.MX) -> cs.MX:
     """Chordal distance between two rotations, ``||R_a^T R_b - I||_F^2 / 2``."""
     return 3 - cs.trace(R_a.T @ R_b)
+
+
+def _geodesic_error(R_a: cs.MX, R_b: cs.MX) -> cs.MX:
+    """Squared angle between two rotations, ``||log(R_a^T R_b)||^2``."""
+    R = R_a.T @ R_b
+    cos = (cs.trace(R) - 1) / 2
+    sin_axis = cs.vertcat(R[2, 1] - R[1, 2], R[0, 2] - R[2, 0], R[1, 0] - R[0, 1]) / 2
+    # The small constant keeps the square root differentiable at 0 and 180 degrees.
+    return cs.atan2(cs.sqrt(cs.sumsqr(sin_axis) + 1e-12), cos) ** 2
+
+
+_ROTATION_ERRORS = {
+    RotationError.CHORDAL: _chordal_error,
+    RotationError.GEODESIC: _geodesic_error,
+}
 
 
 class InverseKinematics:
@@ -71,17 +96,13 @@ class InverseKinematics:
         self.base_quat = self.opti.variable(4)  # unit quaternion (x,y,z,w)
         self.joint_pos = self.opti.variable(self.ndof)
         self.base_homogeneous = self.base_transform()
-        self.opti.set_initial(self.base_pos, [0, 0, 0])  # default to origin
-        self.opti.set_initial(self.base_quat, [0, 0, 0, 1])  # identity quaternion
         self.opti.subject_to(cs.sumsqr(self.base_quat) == 1)  # enforce unit quaternion
-        self.opti.set_initial(self.joint_pos, np.zeros(self.ndof))  # default to zero
 
         self.targets: dict[str, Target] = {}
         self.cost_terms: list[cs.MX] = []
         self._problem_built = False
-        self._cached_sol = None
         self.joint_position_target: cs.MX | None = None
-        self._warm_start = False
+        self.reset()
         self.joint_limits_active = joint_limits_active
         self._joint_limits: tuple[cs.MX, cs.MX] | None = None
         self.set_default_joint_limit_constraints()
@@ -255,7 +276,7 @@ class InverseKinematics:
 
         error = cs.sumsqr(p_child - p_parent)
         if is_fixed:
-            error += _rotation_error(R_parent, R_child)
+            error += _chordal_error(R_parent, R_child)
         # The small slack helps the numerical stability.
         slack = self.opti.variable(1)
         self.opti.subject_to(error <= slack)
@@ -319,7 +340,12 @@ class InverseKinematics:
             self.opti.subject_to(cs.sumsqr(p_i - p_j) >= distance**2)
 
     def add_target_orientation(
-        self, frame: str, *, as_soft_constraint: bool = True, weight: float = 1.0
+        self,
+        frame: str,
+        *,
+        as_soft_constraint: bool = True,
+        weight: float = 1.0,
+        rotation_error: RotationError = RotationError.CHORDAL,
     ):
         """Add an orientation target for a frame.
 
@@ -327,6 +353,7 @@ class InverseKinematics:
             frame (str): The name of the frame to target.
             as_soft_constraint (bool): If False, adds the target as a hard constraint. If True, adds it as a soft constraint (cost term).
             weight (float): Weight for the target in the cost function, ignored if `as_soft_constraint` is `False`.
+            rotation_error (RotationError): Measure of the rotation error, chordal by default. Hard constraints do not depend on it.
 
         Raises:
             ValueError: If the target frame already exists.
@@ -336,10 +363,17 @@ class InverseKinematics:
             TargetType.ROTATION,
             as_soft_constraint=as_soft_constraint,
             weight=weight,
+            rotation_error=rotation_error,
         )
 
     def add_target_pose(
-        self, frame: str, *, as_soft_constraint: bool = True, weight: float = 1.0
+        self,
+        frame: str,
+        *,
+        as_soft_constraint: bool = True,
+        weight: float = 1.0,
+        rotation_weight: float | None = None,
+        rotation_error: RotationError = RotationError.CHORDAL,
     ):
         """Add a pose target for a frame.
 
@@ -347,6 +381,8 @@ class InverseKinematics:
             frame (str): The name of the frame to target.
             as_soft_constraint (bool): If False, adds the target as a hard constraint. If True, adds it as a soft constraint (cost term).
             weight (float): Weight for the target in the cost function, ignored if `as_soft_constraint` is `False`.
+            rotation_weight (float | None): Weight of the rotation error, in place of `weight`. Defaults to `weight`.
+            rotation_error (RotationError): Measure of the rotation error, chordal by default. Hard constraints do not depend on it.
 
         Raises:
             ValueError: If the target frame already exists.
@@ -356,6 +392,8 @@ class InverseKinematics:
             TargetType.POSE,
             as_soft_constraint=as_soft_constraint,
             weight=weight,
+            rotation_weight=rotation_weight,
+            rotation_error=rotation_error,
         )
 
     def add_target(
@@ -365,6 +403,8 @@ class InverseKinematics:
         *,
         as_soft_constraint: bool = True,
         weight: float = 1.0,
+        rotation_weight: float | None = None,
+        rotation_error: RotationError = RotationError.CHORDAL,
     ):
         """Add a target for a frame.
 
@@ -373,6 +413,8 @@ class InverseKinematics:
             target_type (TargetType): The type of target (position, rotation, or pose).
             as_soft_constraint (bool): If False, adds the target as a hard constraint. If True, adds it as a soft constraint (cost term).
             weight (float): Weight for the target in the cost function, ignored if `as_soft_constraint` is `False`.
+            rotation_weight (float | None): Weight of the rotation error, in place of `weight`. Defaults to `weight`.
+            rotation_error (RotationError): Measure of the rotation error, chordal by default. Hard constraints do not depend on it.
         """
         self._ensure_graph_modifiable()
         if frame in self.targets:
@@ -380,22 +422,24 @@ class InverseKinematics:
 
         position, rotation = self._frame_pose(frame)
         param_pos = param_rot = None
-        error = 0
+        cost = 0
+        if rotation_weight is None:
+            rotation_weight = weight
         if target_type in (TargetType.POSITION, TargetType.POSE):
             param_pos = self.opti.parameter(3)
             self.opti.set_value(param_pos, np.zeros(3))
-            error += cs.sumsqr(position - param_pos)
+            cost += weight * cs.sumsqr(position - param_pos)
             if not as_soft_constraint:
                 self.opti.subject_to(position == param_pos)
         if target_type in (TargetType.ROTATION, TargetType.POSE):
             param_rot = self.opti.parameter(3, 3)
             self.opti.set_value(param_rot, np.eye(3))
-            rotation_error = _rotation_error(param_rot, rotation)
-            error += rotation_error
+            error = _ROTATION_ERRORS[rotation_error](param_rot, rotation)
+            cost += rotation_weight * error
             if not as_soft_constraint:
-                self.opti.subject_to(rotation_error == 0)
+                self.opti.subject_to(_chordal_error(param_rot, rotation) == 0)
         if as_soft_constraint:
-            self.cost_terms.append(weight * error)
+            self.cost_terms.append(cost)
         self.targets[frame] = Target(target_type, param_pos, param_rot)
 
     def add_joint_regularization(self, weight: float = 1e-3):
@@ -491,6 +535,19 @@ class InverseKinematics:
         self.opti.set_initial(self.base_quat, quat)
         self.opti.set_initial(self.joint_pos, joint_values)
         self._warm_start = False
+
+    def reset(self):
+        """Forget the last solution and restore the default initial guess.
+
+        The default guess is the base at the origin with zero joint positions. Targets,
+        costs, constraints and joint limits are kept, so that the same problem can be used
+        on unrelated motions.
+        """
+        self._cached_sol = None
+        self._warm_start = False
+        self.opti.set_initial(self.base_pos, [0, 0, 0])
+        self.opti.set_initial(self.base_quat, [0, 0, 0, 1])
+        self.opti.set_initial(self.joint_pos, np.zeros(self.ndof))
 
     def solve(self):
         """Solve the optimization problem.

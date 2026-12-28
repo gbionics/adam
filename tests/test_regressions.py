@@ -6,7 +6,7 @@ import pytest
 from scipy.spatial.transform import Rotation
 
 from adam.casadi import KinDynComputations as CasadiKinDyn
-from adam.casadi.inverse_kinematics import InverseKinematics
+from adam.casadi.inverse_kinematics import InverseKinematics, RotationError
 from adam.numpy import KinDynComputations
 from adam.parametric.numpy import KinDynComputationsParametric
 
@@ -158,6 +158,66 @@ def test_ik_initial_guess_after_the_first_solution():
     ik.set_initial_guess(np.eye(4), np.array([0.123]))
     ik.solve()
     assert guesses == pytest.approx([0.0, solution, 0.123])
+
+
+def test_ik_reset():
+    ik = _ik(_urdf())
+    _aim(ik, 0.5)
+    ik.solve()
+    ik.set_initial_guess(np.eye(4), np.array([0.123]))
+    ik.reset()
+    with pytest.raises(RuntimeError):
+        ik.get_solution()
+    initial = ik.opti.debug.value(ik.joint_pos, ik.opti.initial())
+    assert initial == pytest.approx(0.0)
+    ik.solve()  # The targets are kept.
+    assert ik.get_solution()[1] == pytest.approx([0.5], abs=1e-3)
+
+
+@pytest.mark.parametrize(
+    "weight, rotation_weight", [(2.0, None), (2.0, 5.0), (2.0, 0.0)]
+)
+def test_ik_pose_target_weights(weight, rotation_weight):
+    ik = InverseKinematics(_urdf(), ["joint"])
+    ik.add_target_pose("base", weight=weight, rotation_weight=rotation_weight)
+    angle = 0.5
+    R = Rotation.from_euler("z", angle).as_matrix()
+    ik.update_target_pose("base", np.array([0.0, 3.0, 0.0]), R)
+    cost = ik.opti.debug.value(ik.cost_terms[0], ik.opti.initial())
+    expected_weight = weight if rotation_weight is None else rotation_weight
+    expected = weight * 9.0 + expected_weight * 2 * (1 - np.cos(angle))
+    assert cost == pytest.approx(expected)
+
+
+@pytest.mark.parametrize("angle", [0.0, 1e-4, 0.5, 2.0, 3.1])
+@pytest.mark.parametrize("rotation_error", RotationError)
+def test_ik_rotation_error(rotation_error, angle):
+    ik = InverseKinematics(_urdf(), ["joint"])
+    ik.add_target_orientation("base", weight=3.0, rotation_error=rotation_error)
+    R = Rotation.from_rotvec(angle * np.array([0.6, 0.0, 0.8])).as_matrix()
+    ik.update_target_orientation("base", R)
+    is_chordal = rotation_error is RotationError.CHORDAL
+    expected = 2 * (1 - np.cos(angle)) if is_chordal else angle**2
+    hessian, gradient = cs.hessian(ik.cost_terms[0], ik.base_quat)
+    cost, gradient, hessian = (
+        ik.opti.debug.value(x, ik.opti.initial())
+        for x in (ik.cost_terms[0], cs.densify(gradient), cs.densify(hessian))
+    )
+    assert cost == pytest.approx(3.0 * expected, abs=1e-8)
+    assert np.isfinite(gradient).all() and np.isfinite(hessian).all()
+
+
+@pytest.mark.parametrize("as_soft_constraint", [True, False])
+@pytest.mark.parametrize("rotation_error", RotationError)
+def test_ik_solves_with_each_rotation_error(rotation_error, as_soft_constraint):
+    ik = InverseKinematics(_urdf(), ["joint"])
+    ik.add_target_pose("base", weight=100.0, rotation_error=rotation_error)
+    ik.add_target_orientation(
+        "child", as_soft_constraint=as_soft_constraint, rotation_error=rotation_error
+    )
+    _aim(ik, 0.5)
+    ik.solve()
+    assert ik.get_solution()[1] == pytest.approx([0.5], abs=1e-3)
 
 
 def test_ik_regularization_terms_share_the_target():

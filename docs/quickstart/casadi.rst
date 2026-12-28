@@ -142,6 +142,23 @@ adam provides an IK solver for CasADi:
     ik.solve()
     w_H_b_sol, q_sol = ik.get_solution()
 
+The rotation of a target can have its own weight and error measure:
+
+.. code-block:: python
+
+    from adam.casadi.inverse_kinematics import RotationError
+
+    ik.add_target_pose(
+        'l_hand',
+        weight=10.0,
+        rotation_weight=1.0,
+        rotation_error=RotationError.GEODESIC,
+    )
+
+``RotationError.CHORDAL``, the default, is ``2 (1 - cos(theta))``, while
+``RotationError.GEODESIC`` is the squared angle ``theta^2``. They agree for small errors.
+Call ``ik.reset()`` before solving for an unrelated motion, to discard the warm start.
+
 
 Tips and Tricks
 ---------------
