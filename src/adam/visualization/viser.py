@@ -134,6 +134,8 @@ class ModelHandle:
     def update(self, base_transform: Any, joint_positions: Any) -> None:
         """Move the robot to the given configuration."""
         joint_positions = to_numpy(joint_positions)
+        if joint_positions.shape == (self.model.NDoF, 1):  # CasADi column vectors
+            joint_positions = joint_positions[:, 0]
         if joint_positions.shape != (self.model.NDoF,):
             raise ValueError(
                 f"`joint_positions` must have shape ({self.model.NDoF},). "

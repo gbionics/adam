@@ -1,9 +1,11 @@
 """Small models covering cases that the robots of the other tests do not include."""
 
+import casadi as cs
 import numpy as np
 import pytest
 from scipy.spatial.transform import Rotation
 
+from adam.casadi import KinDynComputations as CasadiKinDyn
 from adam.numpy import KinDynComputations
 from adam.parametric.numpy import KinDynComputationsParametric
 
@@ -241,3 +243,17 @@ def test_usd_visuals_skip_inherited_guides_and_empty_meshes(usd_stage):
     UsdGeom.Mesh.Define(usd_stage, "/Robot/base/empty")
     links = KinDynComputations.from_usd_stage(usd_stage).model.links
     assert links["base"].visuals == []
+
+
+# --- Visualization ---
+
+
+def test_visualizer_accepts_casadi_column_vectors():
+    pytest.importorskip("viser")
+    from adam.visualization import Visualizer
+
+    visualizer = Visualizer(CasadiKinDyn(_urdf()), port=8097)
+    try:
+        visualizer.update(cs.DM.eye(4), cs.DM([0.1]))
+    finally:
+        visualizer.close()
