@@ -20,6 +20,12 @@ def _rotation(quat: Any) -> Rotation:
     return Rotation.from_quat([*quat.GetImaginary(), quat.GetReal()])
 
 
+def _name(prim: Usd.Prim) -> str:
+    """Name of a link or joint: the original one, if the ADAM exporter altered it."""
+    original_name = prim.GetAttribute("adam:name")
+    return original_name.Get() if original_name else prim.GetName()
+
+
 def _target(relationship: Usd.Relationship) -> Any:
     """First target of a relationship, or ``None``."""
     return next(iter(relationship.GetTargets()), None)
@@ -46,7 +52,7 @@ class USDModelFactory(StdModelFactory):
         ]
         robot_prim = self._robot_prim(robot_prim_path)
         bodies = self._rigid_bodies(robot_prim)
-        self._link_names = {prim.GetPath(): prim.GetName() for prim in bodies}
+        self._link_names = {prim.GetPath(): _name(prim) for prim in bodies}
         if len(set(self._link_names.values())) != len(bodies):
             raise ValueError(
                 f"Duplicate rigid-body names under {robot_prim.GetPath()}: "
@@ -56,7 +62,7 @@ class USDModelFactory(StdModelFactory):
         visual_builder = USDVisualBuilder(list(self._link_names), math)
         links = []
         for prim in bodies:
-            link = urdf.Link(name=prim.GetName(), inertial=self._inertial(prim))
+            link = urdf.Link(name=_name(prim), inertial=self._inertial(prim))
             link.visuals = visual_builder.link_visuals(prim)
             links.append(link)
         joints = [
@@ -154,7 +160,7 @@ class USDModelFactory(StdModelFactory):
             joint.GetLocalPos1Attr().Get()
         )
         description = urdf.Joint(
-            name=prim.GetName(),
+            name=_name(prim),
             parent=parent,
             child=child,
             origin=urdf_pose(position, rotation),
@@ -207,11 +213,13 @@ class USDModelFactory(StdModelFactory):
             ):
                 continue
             transform = UsdGeom.Xformable(child).GetLocalTransformation()
+            # The rotation can be extracted only from an orthonormal matrix.
+            transform = transform.RemoveScaleShear()
             links.append(urdf.Link(name=name))
             joints.append(
                 urdf.Joint(
-                    name=f"{prim.GetName()}_to_{name}_fixed",
-                    parent=prim.GetName(),
+                    name=f"{_name(prim)}_to_{name}_fixed",
+                    parent=_name(prim),
                     child=name,
                     joint_type="fixed",
                     origin=urdf_pose(

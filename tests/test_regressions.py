@@ -191,3 +191,43 @@ def test_mujoco_actuators_select_their_joints(mj_model):
 def test_mujoco_visuals_use_the_material_color(mj_model):
     links = KinDynComputations.from_mujoco_model(mj_model).model.links
     assert links["base"].visuals[0].material.rgba == (1, 0, 0, 1)
+
+
+# --- Conversions ---
+
+
+@pytest.fixture
+def usd_stage():
+    pytest.importorskip("pxr")
+    from adam.model.conversions.usd import model_to_usd_stage
+
+    return model_to_usd_stage(KinDynComputations(_urdf(child="child-1")).model)
+
+
+def test_usd_conversion_preserves_names_invalid_in_usd(usd_stage):
+    model = KinDynComputations.from_usd_stage(usd_stage).model
+    assert set(model.links) == {"base", "child-1"}
+    assert model.actuated_joints == ["joint"]
+
+
+def test_usd_scaled_frame(usd_stage):
+    from pxr import Gf, UsdGeom
+
+    tool = UsdGeom.Xform.Define(usd_stage, "/Robot/base/tool")
+    tool.AddRotateXOp().Set(40.0)
+    tool.AddScaleOp().Set(Gf.Vec3f(2, 3, 0.5))
+    kindyn = KinDynComputations.from_usd_stage(usd_stage)
+    H = kindyn.forward_kinematics("tool", np.eye(4), [0.0])
+    expected = Rotation.from_euler("x", 40, degrees=True).as_matrix()
+    np.testing.assert_allclose(H[:3, :3], expected, atol=1e-6)
+
+
+def test_usd_visuals_skip_inherited_guides_and_empty_meshes(usd_stage):
+    from pxr import UsdGeom
+
+    group = UsdGeom.Xform.Define(usd_stage, "/Robot/base/collisions")
+    group.CreatePurposeAttr("guide")
+    UsdGeom.Sphere.Define(usd_stage, "/Robot/base/collisions/sphere")
+    UsdGeom.Mesh.Define(usd_stage, "/Robot/base/empty")
+    links = KinDynComputations.from_usd_stage(usd_stage).model.links
+    assert links["base"].visuals == []

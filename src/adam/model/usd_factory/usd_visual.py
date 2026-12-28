@@ -59,11 +59,12 @@ def _geometry(
         return SphereVisualGeometry(radius * size_scale.max()), Rotation.identity()
     if prim.IsA(UsdGeom.Mesh):
         mesh = UsdGeom.Mesh(prim)
-        points = np.array(mesh.GetPointsAttr().Get())
-        counts = np.array(mesh.GetFaceVertexCountsAttr().Get())
-        indices = np.array(mesh.GetFaceVertexIndicesAttr().Get())
-        if points.size == 0 or indices.size == 0:
+        points = mesh.GetPointsAttr().Get()
+        counts = mesh.GetFaceVertexCountsAttr().Get()
+        indices = mesh.GetFaceVertexIndicesAttr().Get()
+        if not points or not counts or not indices:  # Empty, or not authored.
             return None
+        points, counts, indices = map(np.array, (points, counts, indices))
         polygons = np.split(indices, np.cumsum(counts)[:-1])
         faces = trimesh.util.triangle_fans_to_faces(polygons)
         return (
@@ -104,7 +105,7 @@ class USDVisualBuilder:
         imageable = UsdGeom.Imageable(prim)
         return (
             imageable.ComputeVisibility() != UsdGeom.Tokens.invisible
-            and imageable.GetPurposeAttr().Get() not in ("guide", "proxy")
+            and imageable.ComputePurpose() not in ("guide", "proxy")
         )
 
     def _visual(self, link_prim: Usd.Prim, prim: Usd.Prim) -> Visual | None:

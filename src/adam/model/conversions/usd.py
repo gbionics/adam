@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import pathlib
+from collections.abc import Iterable
 
 import numpy as np
 import trimesh
@@ -29,6 +30,24 @@ def _quat(rotation: Rotation) -> Gf.Quatf:
 def _position_and_rotation(pose: Pose) -> tuple[list[float], Rotation]:
     rotation = Rotation.from_euler("xyz", to_numpy(pose.rpy))
     return to_numpy(pose.xyz).tolist(), rotation
+
+
+def _prim_paths(names: Iterable[str], parent_path: str) -> dict[str, str]:
+    """Unique prim path of each element. Not every URDF name is a valid USD one."""
+    paths: dict[str, str] = {}
+    # The valid names come first, so that they are never altered.
+    for name in sorted(names, key=lambda name: Tf.MakeValidIdentifier(name) != name):
+        path = f"{parent_path}/{Tf.MakeValidIdentifier(name)}"
+        while path in paths.values():
+            path += "_"
+        paths[name] = path
+    return paths
+
+
+def _store_name(prim: Usd.Prim, name: str) -> None:
+    """Store the names altered by :func:`_prim_paths`, for the ADAM loader."""
+    if prim.GetName() != name:
+        prim.CreateAttribute("adam:name", Sdf.ValueTypeNames.String).Set(name)
 
 
 def _define_mesh(
@@ -77,6 +96,7 @@ def _define_visual(stage: Usd.Stage, path: str, visual: Visual) -> None:
 def _define_link(stage: Usd.Stage, path: str, link: Link) -> None:
     prim = UsdGeom.Xform.Define(stage, path).GetPrim()
     UsdPhysics.RigidBodyAPI.Apply(prim)
+    _store_name(prim, link.name)
 
     # USD stores the principal moments of inertia, and the rotation from the principal
     # axes to the link frame.
@@ -110,6 +130,7 @@ def _define_joint(
         case _:
             raise ValueError(f"Unsupported joint type for USD conversion: {joint.type}")
 
+    _store_name(usd_joint.GetPrim(), joint.name)
     if joint.type != "fixed":
         # USD only supports the coordinate axes: the ADAM loader reads the exact axis from
         # a custom attribute, the other tools get the closest one.
@@ -152,16 +173,19 @@ def model_to_usd_stage(
     stage.SetDefaultPrim(robot_prim)
 
     links = model.links | model.frames
+    link_paths = _prim_paths(links, robot_prim_path)
     for name, link in links.items():
-        _define_link(stage, f"{robot_prim_path}/{name}", link)
-    UsdGeom.Scope.Define(stage, f"{robot_prim_path}/__joints__")
+        _define_link(stage, link_paths[name], link)
+    joints_path = f"{robot_prim_path}/__joints__"
+    UsdGeom.Scope.Define(stage, joints_path)
+    joint_paths = _prim_paths(model.joints, joints_path)
     for name, joint in model.joints.items():
         _define_joint(
             stage,
-            f"{robot_prim_path}/__joints__/{name}",
+            joint_paths[name],
             joint,
-            f"{robot_prim_path}/{joint.parent}",
-            f"{robot_prim_path}/{joint.child}",
+            link_paths[joint.parent],
+            link_paths[joint.child],
         )
     return stage
 
