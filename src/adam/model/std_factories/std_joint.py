@@ -53,8 +53,11 @@ def _pose(origin: urdf_parser_py.urdf.Pose | None, math: SpatialMath) -> Pose:
 
 
 def _limits(joint: urdf_parser_py.urdf.Joint) -> Limits:
-    if joint.limit is None:
-        bound = pymath.inf if joint.joint_type == "prismatic" else 2 * pymath.pi
-        return Limits(-bound, bound, pymath.inf, pymath.inf)
     limit = joint.limit
+    bound = pymath.inf if joint.joint_type == "prismatic" else 2 * pymath.pi
+    if limit is None:
+        return Limits(-bound, bound, pymath.inf, pymath.inf)
+    if joint.joint_type == "continuous":
+        # Only effort and velocity are meaningful: the parser sets the bounds to zero.
+        return Limits(-bound, bound, limit.effort, limit.velocity)
     return Limits(limit.lower, limit.upper, limit.effort, limit.velocity)
