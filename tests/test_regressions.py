@@ -65,3 +65,18 @@ def test_material_defined_at_robot_level():
         )
     )
     assert kindyn.model.links["base"].visuals[0].material.rgba == (0, 0, 1, 1)
+
+
+@pytest.mark.parametrize("backend", ["numpy", "casadi", "pytorch"])
+def test_empty_list_of_joint_positions(backend):
+    module = pytest.importorskip(f"adam.{backend}")
+    kindyn = module.KinDynComputations(_urdf(), [])
+    assert kindyn.mass_matrix(np.eye(4), []).shape == (6, 6)
+
+
+def test_batch_of_joint_positions_on_the_base_link():
+    kindyn = KinDynComputations(_urdf())
+    q = np.zeros((5, 1))
+    assert kindyn.forward_kinematics("base", np.eye(4), q).shape == (5, 4, 4)
+    poses = kindyn.link_poses(np.eye(4), q)
+    assert {pose.shape for pose in poses.values()} == {(5, 4, 4)}

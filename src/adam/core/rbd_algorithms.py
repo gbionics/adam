@@ -119,6 +119,8 @@ class RBDAlgorithms(Generic[ArrayT]):
         """
         q = self.math.as_vector(joint_positions)
         body_index, H = self.model.attachment(frame)
+        # The batch comes from q, also when no joint moves the frame.
+        H = self.math.broadcast_to(H, q.shape[:-1] + (4, 4))
         for body in self.model.path_to_base(body_index):
             H = body.joint.homogeneous(self.math.item(q, body.joint.idx)) @ H
         return self.math.asarray(base_transform) @ H
@@ -144,7 +146,11 @@ class RBDAlgorithms(Generic[ArrayT]):
             H = body.joint.homogeneous(self.math.item(q, body.joint.idx))
             poses.append(poses[body.parent] @ H)
         attachments = {link: self.model.attachment(link) for link in self.model.links}
-        return {link: poses[body] @ H for link, (body, H) in attachments.items()}
+        shape = q.shape[:-1] + (4, 4)
+        return {
+            link: poses[body] @ self.math.broadcast_to(H, shape)
+            for link, (body, H) in attachments.items()
+        }
 
     def _body_jacobian(
         self, frame: str, q: ArrayT

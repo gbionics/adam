@@ -28,7 +28,7 @@ class SpatialMath(_SpatialMath[torch.Tensor]):
 
     def asarray(self, x: Any) -> torch.Tensor:
         # Sequences are stacked so that tensor entries keep their autograd history.
-        if isinstance(x, (list, tuple)):
+        if isinstance(x, (list, tuple)) and len(x) > 0:
             return torch.stack([self.asarray(item) for item in x])
         return torch.as_tensor(x, dtype=self.dtype, device=self.device)
 

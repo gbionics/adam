@@ -36,7 +36,7 @@ class SpatialMath(_SpatialMath[cs.ArrayInterface]):
     xp = np
 
     def asarray(self, x: Any) -> cs.ArrayInterface:
-        if isinstance(x, (list, tuple)):
+        if isinstance(x, (list, tuple)) and len(x) > 0:
             return np.stack([self.asarray(item) for item in x])
         if isinstance(x, cs.ArrayInterface):
             return x
