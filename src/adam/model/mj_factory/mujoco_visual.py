@@ -52,6 +52,14 @@ def _geometry(mj_model: mujoco.MjModel, geom: Any) -> VisualGeometry | None:
     return None
 
 
+def _rgba(mj_model: mujoco.MjModel, geom: Any) -> tuple[float, ...]:
+    """Color of a geom. As in the MuJoCo viewer, a non-default one hides the material."""
+    material = geom.matid[0]
+    is_default = np.allclose(geom.rgba, (0.5, 0.5, 0.5, 1.0))
+    rgba = mj_model.mat_rgba[material] if material >= 0 and is_default else geom.rgba
+    return tuple(rgba.tolist())
+
+
 def _shape_and_pose(geom: Any) -> tuple[float, ...]:
     return (*geom.type, *geom.dataid, *geom.size, *geom.pos, *geom.quat)
 
@@ -77,7 +85,7 @@ def body_visuals(
                 name=geom.name or f"geom_{geom.id}",
                 origin=Pose.build(pose.xyz, pose.rpy, math),
                 geometry=geometry,
-                material=VisualMaterial(tuple(geom.rgba.tolist())),
+                material=VisualMaterial(_rgba(mj_model, geom)),
             )
         )
     return visuals

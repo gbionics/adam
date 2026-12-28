@@ -137,3 +137,57 @@ def test_parametric_link_without_origins():
     kindyn = KinDynComputationsParametric(urdf, ["joint"], ["base"])
     H = kindyn.forward_kinematics("child", np.eye(4), [0.0], [1.0], [1.0])
     np.testing.assert_allclose(H, np.eye(4))
+
+
+# --- MuJoCo ---
+
+
+@pytest.fixture(params=["hinge", "slide"])
+def mj_model(request):
+    mujoco = pytest.importorskip("mujoco")
+    return mujoco.MjModel.from_xml_string(f"""
+    <mujoco><compiler angle="radian"/>
+      <asset><material name="red" rgba="1 0 0 1"/></asset>
+      <worldbody><body name="base"><freejoint/>
+        <geom size=".1" material="red"/>
+        <body name="tip" pos="0 0 1" euler="0.1 0.2 0.3">
+          <joint name="j1" type="{request.param}" axis="0 1 0" ref="0.5" pos=".1 0 .2"/>
+          <joint name="j2" axis="1 0 0" ref="-0.3" pos="0 .1 .2"/>
+          <geom size=".1" pos=".3 0 0"/>
+        </body></body></worldbody>
+      <actuator><motor name="m2" joint="j2"/><motor name="m1" joint="j1"/></actuator>
+    </mujoco>""")
+
+
+def test_mujoco_joint_reference(mj_model):
+    import mujoco
+
+    data = mujoco.MjData(mj_model)
+    data.qpos[:7] = [0, 0, 0, 1, 0, 0, 0]
+    data.qpos[7:] = [0.9, 0.2]
+    mujoco.mj_forward(mj_model, data)
+    kindyn = KinDynComputations.from_mujoco_model(mj_model)
+    H = kindyn.forward_kinematics("tip", np.eye(4), data.qpos[7:])
+    np.testing.assert_allclose(H[:3, 3], data.body("tip").xpos, atol=1e-10)
+    np.testing.assert_allclose(H[:3, :3].ravel(), data.body("tip").xmat, atol=1e-10)
+
+
+def test_mujoco_joints_of_the_root_body_warn():
+    mujoco = pytest.importorskip("mujoco")
+    mj_model = mujoco.MjModel.from_xml_string("""<mujoco><worldbody>
+      <body name="cart"><joint name="slide" type="slide"/><geom size=".1"/>
+        <body name="pole"><joint name="hinge"/><geom size=".1"/></body>
+      </body></worldbody></mujoco>""")
+    with pytest.warns(UserWarning, match="slide"):
+        kindyn = KinDynComputations.from_mujoco_model(mj_model)
+    assert kindyn.model.actuated_joints == ["hinge"]
+
+
+def test_mujoco_actuators_select_their_joints(mj_model):
+    kindyn = KinDynComputations.from_mujoco_model(mj_model, use_mujoco_actuators=True)
+    assert kindyn.model.actuated_joints == ["j2", "j1"]
+
+
+def test_mujoco_visuals_use_the_material_color(mj_model):
+    links = KinDynComputations.from_mujoco_model(mj_model).model.links
+    assert links["base"].visuals[0].material.rgba == (1, 0, 0, 1)

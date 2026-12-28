@@ -49,7 +49,7 @@ By default, ``from_mujoco_model()`` extracts joint names from the MuJoCo model. 
     kinDyn = KinDynComputations.from_mujoco_model(mj_model)
     # Uses joint names from mj_model
 
-**Using Actuator Names**
+**Using the Actuated Joints**
 
 .. code-block:: python
 
@@ -57,9 +57,9 @@ By default, ``from_mujoco_model()`` extracts joint names from the MuJoCo model. 
         mj_model, 
         use_mujoco_actuators=True
     )
-    # Uses actuator names instead of joint names
+    # Uses only the joints driven by the actuators, in the order of the actuators
 
-This is useful when your MuJoCo model has actuators defined and you want to work with actuator coordinates.
+This is useful when your MuJoCo model has actuators defined and you want to work with the actuated joints only.
 
 Working with MuJoCo State
 --------------------------
@@ -161,7 +161,7 @@ Ensure that the joint ordering in adam matches your expectations. Use:
 
 .. code-block:: python
 
-    print(kinDyn.rbdalgos.model.joint_names)
+    print(kinDyn.rbdalgos.model.actuated_joints)
 
 to verify the joint names and their order extracted from the MuJoCo model.
 

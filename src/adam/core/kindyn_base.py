@@ -44,12 +44,14 @@ class KinDynBase(Generic[OutT]):
 
         Args:
             mujoco_model (MjModel): MuJoCo model instance.
-            use_mujoco_actuators (bool): If True, ``joints_name_list`` defaults to the names
-                of the actuators of the model instead of all its joints.
+            use_mujoco_actuators (bool): If True, ``joints_name_list`` defaults to the joints
+                driven by the actuators of the model, in their order, instead of all its
+                joints.
         """
         if use_mujoco_actuators:
-            actuators = [mujoco_model.actuator(i).name for i in range(mujoco_model.nu)]
-            kwargs.setdefault("joints_name_list", actuators)
+            from adam.model.mj_factory.mujoco_model import actuated_joint_names
+
+            kwargs.setdefault("joints_name_list", actuated_joint_names(mujoco_model))
         return cls(mujoco_model, *args, **kwargs)
 
     @classmethod
