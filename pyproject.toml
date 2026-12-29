@@ -1,5 +1,5 @@
 [build-system]
-requires = ["setuptools>=64", "setuptools_scm>=8", "wheel"]
+requires = ["setuptools>=77", "setuptools_scm>=8"]
 build-backend = "setuptools.build_meta"
 
 [project]
@@ -7,7 +7,8 @@ name = "adam-robotics"
 dynamic = ["version"]
 description = "Automatic Differentiation for rigid-body-dynamics AlgorithMs"
 readme = "README.md"
-license = { file = "LICENSE" }
+license = "BSD-3-Clause"
+license-files = ["LICENSE"]
 authors = [
   { name = "Giuseppe L'Erario", email = "gl.giuseppelerario@gmail.com" },
 ]
@@ -25,48 +26,56 @@ keywords = [
   "reinforcement-learning",
   "motion-planning",
 ]
+classifiers = [
+  "Intended Audience :: Science/Research",
+  "Operating System :: OS Independent",
+  "Programming Language :: Python :: 3",
+  "Programming Language :: Python :: 3.11",
+  "Programming Language :: Python :: 3.12",
+  "Topic :: Scientific/Engineering",
+]
 dependencies = [
   "numpy>=2.0",
   "scipy>=1.14",
-  "casadi>=3.8.2",
   "prettytable",
   "trimesh",
   "urdfdom-py",
 ]
 
 [project.optional-dependencies]
-jax = ["jax", "jaxlib"]
+jax = ["jax"]
 casadi = ["casadi>=3.8.2", "liecasadi"]
 pytorch = ["torch"]
 mujoco = ["mujoco"]
 usd = ["usd-core"]
 visualization = ["viser"]
 test = [
-  "jax",
-  "jaxlib",
-  "casadi>=3.8.2",
-  "torch",
-  "viser",
+  # Without the usd extra: usd-core conflicts with the USD of urdf-usd-converter.
+  "adam-robotics[all,conversion,mujoco]",
   # 0.3.0 fixes the principal axes of inertias with non-zero products.
   "urdf-usd-converter>=0.3.0",
   # TODO: remove the pin when urdf-usd-converter supports tinyobjloader 2,
   # which has no ObjReader.
   "tinyobjloader==2.0.0rc13",
-  "mujoco",
   "robot_descriptions",
   "pytest",
-  "idyntree",
   "icub-models",
-  "black",
   "requests",
-  "liecasadi",
 ]
 conversion = ["idyntree"]
-all = ["jax", "jaxlib", "casadi>=3.8.2", "torch", "viser"]
+docs = [
+  "adam-robotics[all,conversion,usd]",
+  "sphinx",
+  "sphinx-autoapi",
+  "sphinx-copybutton",
+  "myst-parser",
+  "shibuya",
+]
+all = ["adam-robotics[casadi,jax,pytorch,visualization]"]
 
 [project.urls]
 "Documentation" = "https://adam-docs.readthedocs.io/en/latest/"
-"Source" = "https://github.com/ami-iit/adam"
+"Source" = "https://github.com/gbionics/adam"
 
 [project.scripts]
 adam-model-view = "adam.visualization.cli:main"
@@ -84,10 +93,6 @@ exclude = ["tests*", "docs*", "examples*"]
 [tool.black]
 line-length = 88
 target-version = ["py311"]
-
-[tool.ruff]
-line-length = 88
-src = ["src"]
 
 [tool.pytest.ini_options]
 addopts = "--capture=no --verbose"
