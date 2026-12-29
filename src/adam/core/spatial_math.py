@@ -1,854 +1,253 @@
-import abc
-import numpy.typing as npt
+# Copyright (C) Istituto Italiano di Tecnologia (IIT). All rights reserved.
+
+from __future__ import annotations
+
+from collections.abc import Sequence
+from typing import Any
+
+from adam.core.array_ops import ArrayOps, ArrayT
+
+_LIN, _ANG = slice(0, 3), slice(3, 6)
 
 
-class ArrayLike(abc.ABC):
-    """Abstract class for a generic Array wrapper. Every method should be implemented for every data type."""
+class SpatialMath(ArrayOps[ArrayT]):
+    r"""Spatial algebra on native backend arrays.
 
-    """This class has to implemented the following operators: """
+    Spatial vectors are ordered ``[linear; angular]``. ``H`` denotes a homogeneous
+    transform of shape ``(..., 4, 4)`` and ``v`` a twist of shape ``(..., 6)``.
 
-    @abc.abstractmethod
-    def __add__(self, other):
-        pass
-
-    @abc.abstractmethod
-    def __radd__(self, other):
-        pass
-
-    @abc.abstractmethod
-    def __sub__(self, other):
-        pass
-
-    @abc.abstractmethod
-    def __rsub__(self, other):
-        pass
-
-    @abc.abstractmethod
-    def __mul__(self, other):
-        pass
-
-    @abc.abstractmethod
-    def __rmul__(self, other):
-        pass
-
-    @abc.abstractmethod
-    def __matmul__(self, other):
-        pass
-
-    @abc.abstractmethod
-    def __rmatmul__(self, other):
-        pass
-
-    @abc.abstractmethod
-    def __neg__(self):
-        pass
-
-    @abc.abstractmethod
-    def __getitem__(self, item):
-        pass
-
-    @abc.abstractmethod
-    def __truediv__(self, other):
-        pass
-
-    @property
-    @abc.abstractmethod
-    def T(self):
-        """
-        Returns: Transpose of the array
-        """
-        pass
-
-    def __len__(self):
-        return len(self.array)
-
-    def __repr__(self):
-        return self.array.__repr__()
-
-    def as_list(self):
-        for i in range(len(self.array)):
-            yield self.array[i]
-
-
-class ArrayLikeFactory(abc.ABC):
-    """Abstract class for a generic Array wrapper. Every method should be implemented for every data type."""
-
-    @abc.abstractmethod
-    def zeros(self, *x: npt.ArrayLike) -> npt.ArrayLike:
-        """
-        Args:
-            x (npt.ArrayLike): matrix dimension
-
-        Returns:
-            npt.ArrayLike: zero matrix of dimension x
-        """
-        pass
-
-    @abc.abstractmethod
-    def eye(self, x: npt.ArrayLike) -> npt.ArrayLike:
-        """
-        Args:
-            x (npt.ArrayLike): matrix dimension
-
-        Returns:
-            npt.ArrayLike: identity matrix of dimension x
-        """
-        pass
-
-    @abc.abstractmethod
-    def asarray(self, x: npt.ArrayLike) -> npt.ArrayLike:
-        """
-        Args:
-            x (npt.ArrayLike): array
-
-        Returns:
-            npt.ArrayLike: array
-        """
-        pass
-
-    @abc.abstractmethod
-    def ones_like(self, x: npt.ArrayLike) -> npt.ArrayLike:
-        """
-        Args:
-            x (npt.ArrayLike): array
-
-        Returns:
-            npt.ArrayLike: one array with the same shape as x
-        """
-        pass
-
-    @abc.abstractmethod
-    def zeros_like(self, x: npt.ArrayLike) -> npt.ArrayLike:
-        """
-        Args:
-            x (npt.ArrayLike): array
-
-        Returns:
-            npt.ArrayLike: one array with the same shape as x
-        """
-        pass
-
-    @abc.abstractmethod
-    def tile(self, x: npt.ArrayLike, reps: tuple) -> npt.ArrayLike:
-        """
-        Args:
-            x (npt.ArrayLike): input array
-            reps (tuple): repetition factors for each dimension
-
-        Returns:
-            npt.ArrayLike: tiled array
-        """
-        pass
-
-
-class SpatialMath:
-    """Class implementing the main geometric functions used for computing rigid-body algorithm
-
-    Args:
-        ArrayLike: abstract class describing a generic Array wrapper. It needs to be implemented for every data type
-
+    In the formulas :math:`x^\wedge` is the skew-symmetric matrix of :math:`x`, twists are
+    :math:`(v, \omega)`, wrenches :math:`(f, \mu)`, and :math:`(R, p)` are the rotation and
+    translation of ``H``.
     """
 
-    def __init__(self, factory: ArrayLikeFactory):
-        self._factory = factory
+    def __init__(self, dtype: Any = None) -> None:
+        super().__init__(dtype)
+        # Constants cached on the configured dtype/device.
+        self.eye3 = self.eye(3)
+        self.eye4 = self.eye(4)
+        self.eye6 = self.eye(6)
+        self.zeros3 = self.zeros(3)
+        self.zeros3x3 = self.zeros(3, 3)
+        self.zeros6x6 = self.zeros(6, 6)
+        self._bottom_row = self.asarray([[0.0, 0.0, 0.0, 1.0]])
 
-    @property
-    def factory(self) -> ArrayLikeFactory:
-        return self._factory
+    def matrix(self, rows: Sequence[Sequence[ArrayT]]) -> ArrayT:
+        """Assemble a matrix from rows of (possibly batched) scalars."""
+        return self.stack([self.stack(row) for row in rows], axis=-2)
 
-    @abc.abstractmethod
-    def vertcat(self, x: npt.ArrayLike) -> npt.ArrayLike:
+    def linear(self, v: ArrayT) -> ArrayT:
+        """Linear part of a spatial vector."""
+        return self.segment(v, 0, 3)
+
+    def angular(self, v: ArrayT) -> ArrayT:
+        """Angular part of a spatial vector."""
+        return self.segment(v, 3, 6)
+
+    # --- Rotations and homogeneous transforms ---
+
+    def skew(self, x: ArrayT) -> ArrayT:
+        r"""Skew-symmetric matrix of a 3-vector.
+
+        .. math::
+
+            x^\wedge = \begin{bmatrix}
+                0 & -x_3 & x_2 \\ x_3 & 0 & -x_1 \\ -x_2 & x_1 & 0
+            \end{bmatrix}
         """
-        Args:
-            x (npt.ArrayLike): elements
+        x0, x1, x2 = (self.item(x, i) for i in range(3))
+        zero = 0.0 * x0
+        return self.matrix([[zero, -x2, x1], [x2, zero, -x0], [-x1, x0, zero]])
 
-        Returns:
-            npt.ArrayLike: vertical concatenation of elements x
+    def R_from_RPY(self, rpy: ArrayT) -> ArrayT:
+        """Rotation matrix ``Rz(yaw) @ Ry(pitch) @ Rx(roll)``."""
+        (sr, cr), (sp, cp), (sy, cy) = (
+            (self.sin(angle), self.cos(angle))
+            for angle in (self.item(rpy, i) for i in range(3))
+        )
+        return self.matrix(
+            [
+                [cy * cp, cy * sp * sr - sy * cr, cy * sp * cr + sy * sr],
+                [sy * cp, sy * sp * sr + cy * cr, sy * sp * cr - cy * sr],
+                [-sp, cp * sr, cp * cr],
+            ]
+        )
+
+    def rotation(self, H: ArrayT) -> ArrayT:
+        """Rotation block of a homogeneous transform."""
+        return self.submatrix(H, _LIN, _LIN)
+
+    def translation(self, H: ArrayT) -> ArrayT:
+        """Translation vector of a homogeneous transform."""
+        return self.submatrix(H, _LIN, 3)
+
+    def homogeneous(self, R: ArrayT, p: ArrayT) -> ArrayT:
+        r"""Homogeneous transform from a rotation and a translation.
+
+        .. math::
+
+            H = \begin{bmatrix} R & p \\ 0 & 1 \end{bmatrix}
         """
-        pass
+        return self.block([[R, self.column(p)], [self._bottom_row]])
 
-    @abc.abstractmethod
-    def horzcat(self, x: npt.ArrayLike) -> npt.ArrayLike:
+    def homogeneous_inverse(self, H: ArrayT) -> ArrayT:
+        r"""Analytical inverse of a homogeneous transform.
+
+        .. math::
+
+            H^{-1} = \begin{bmatrix} R^\top & -R^\top p \\ 0 & 1 \end{bmatrix}
         """
-        Args:
-            x (npt.ArrayLike): elements
+        R_T = self.mT(self.rotation(H))
+        return self.homogeneous(R_T, -self.mxv(R_T, self.translation(H)))
 
-        Returns:
-            npt.ArrayLike: horizontal concatenation of elements x
+    def H_from_Pos_RPY(self, xyz: ArrayT, rpy: ArrayT) -> ArrayT:
+        """Homogeneous transform from a position and roll-pitch-yaw angles."""
+        return self.homogeneous(self.R_from_RPY(rpy), xyz)
+
+    def twist_matrix(self, v: ArrayT) -> ArrayT:
+        r"""4x4 matrix form of a twist, whose exponential is a homogeneous transform.
+
+        .. math::
+
+            \begin{bmatrix} \omega^\wedge & v \\ 0 & 0 \end{bmatrix}
         """
-        pass
+        bottom_row = self.zeros(1, 4)
+        return self.block(
+            [[self.skew(self.angular(v)), self.column(self.linear(v))], [bottom_row]]
+        )
 
-    @abc.abstractmethod
-    def concatenate(self, x: npt.ArrayLike, axis: int) -> npt.ArrayLike:
-        """
-        Args:
-            x (npt.ArrayLike): elements
-            axis (int): axis along which to concatenate
-
-        Returns:
-            npt.ArrayLike: concatenation of elements x along axis
-        """
-        pass
-
-    @abc.abstractmethod
-    def stack(self, x: npt.ArrayLike, axis: int) -> npt.ArrayLike:
-        """
-        Args:
-            x (npt.ArrayLike): elements
-            axis (int): axis along which to stack
-
-        Returns:
-            npt.ArrayLike: stacked elements x along axis
-        """
-        pass
-
-    @abc.abstractmethod
-    def tile(self, x: npt.ArrayLike, reps: tuple) -> npt.ArrayLike:
-        """
-        Args:
-            x (npt.ArrayLike): input array
-            reps (tuple): repetition factors for each dimension
-
-        Returns:
-            npt.ArrayLike: tiled array
-        """
-        pass
-
-    @abc.abstractmethod
-    def transpose(self, x: npt.ArrayLike, dims: tuple) -> npt.ArrayLike:
-        """
-        Args:
-            x (npt.ArrayLike): input array
-            dims (tuple): permutation of dimensions
-
-        Returns:
-            npt.ArrayLike: transposed array
-        """
-        pass
-
-    @abc.abstractmethod
-    def inv(self, x: npt.ArrayLike) -> npt.ArrayLike:
-        """
-        Args:
-            x (npt.ArrayLike): input array
-
-        Returns:
-            npt.ArrayLike: inverse of the array
-        """
-        pass
-
-    @abc.abstractmethod
-    def mtimes(self, x: npt.ArrayLike, y: npt.ArrayLike) -> npt.ArrayLike:
-        pass
-
-    @abc.abstractmethod
-    def sin(self, x: npt.ArrayLike) -> npt.ArrayLike:
-        """
-        Args:
-            x (npt.ArrayLike): angle value
-
-        Returns:
-            npt.ArrayLike: sin value of x
-        """
-        pass
-
-    @abc.abstractmethod
-    def cos(self, x: npt.ArrayLike) -> npt.ArrayLike:
-        """
-        Args:
-            x (npt.ArrayLike): angle value
-
-        Returns:
-            npt.ArrayLike: cos value of angle x
-        """
-        pass
-
-    @abc.abstractmethod
-    def skew(self, x):
-        pass
-
-    def R_from_axis_angle(self, axis, q):
-        """
-        axis: (...,3) - normalized axis vector, batched if q is batched
-        q   : (...,)  - rotation angle, batched or scalar
-        returns: (...,3,3) - rotation matrix
-        """
-        c = self.cos(q)
-        s = self.sin(q)
-
-        # Build rotation matrix components
-        I = self.factory.eye(q.shape + (3,))
-        K = self.skew(axis)  # skew-symmetric matrix
-        K_squared = K @ K  # K²
-        ones = self.factory.ones_like(c)
-        return I + self.sxm(s, K) + self.sxm((ones - c), K_squared)
-
-    def tile(self, x: npt.ArrayLike, reps: tuple) -> npt.ArrayLike:
-        """
-        Args:
-            x (npt.ArrayLike): input array
-            reps (tuple): repetition factors for each dimension
-
-        Returns:
-            npt.ArrayLike: tiled array
-        """
-        return self.factory.tile(x, reps)
-
-    def sxm(self, s: npt.ArrayLike, m: npt.ArrayLike) -> npt.ArrayLike:
-        """Computes scalar multiplication with a matrix
-
-        Args:
-            s (npt.ArrayLike): scalar value
-            m (npt.ArrayLike): matrix to be multiplied
-
-        Returns:
-            npt.ArrayLike: result of the multiplication
-        """
-        s = s[..., None, None]
-        return s * m
-
-    def Rx(self, q: npt.ArrayLike) -> npt.ArrayLike:
-        """
-        Args:
-            q (npt.ArrayLike): angle value
-
-        Returns:
-            npt.ArrayLike: rotation matrix around x axis
-        """
-        c, s = self.cos(q), self.sin(q)
-        one = self.factory.ones_like(c)
-        zero = self.factory.zeros_like(c)
-        row0 = self.stack([one, zero, zero], axis=-1)
-        row1 = self.stack([zero, c, -s], axis=-1)
-        row2 = self.stack([zero, s, c], axis=-1)
-        return self.stack([row0, row1, row2], axis=-2)
-
-    def Ry(self, q: npt.ArrayLike) -> npt.ArrayLike:
-        """
-        Args:
-            q (npt.ArrayLike): angle value
-
-        Returns:
-            npt.ArrayLike: rotation matrix around y axis
-        """
-        c, s = self.cos(q), self.sin(q)
-        one = self.factory.ones_like(c)
-        zero = self.factory.zeros_like(c)
-        row0 = self.stack([c, zero, s], axis=-1)
-        row1 = self.stack([zero, one, zero], axis=-1)
-        row2 = self.stack([-s, zero, c], axis=-1)
-        return self.stack([row0, row1, row2], axis=-2)
-
-    def Rz(self, q: npt.ArrayLike) -> npt.ArrayLike:
-        """
-        Args:
-            q (npt.ArrayLike): angle value
-
-        Returns:
-            npt.ArrayLike: rotation matrix around z axis
-        """
-        c, s = self.cos(q), self.sin(q)
-        one = self.factory.ones_like(c)
-        zero = self.factory.zeros_like(c)
-        row0 = self.stack([c, -s, zero], axis=-1)
-        row1 = self.stack([s, c, zero], axis=-1)
-        row2 = self.stack([zero, zero, one], axis=-1)
-        return self.stack([row0, row1, row2], axis=-2)
-
-    def H_revolute_joint(
-        self,
-        xyz: npt.ArrayLike,
-        rpy: npt.ArrayLike,
-        axis: npt.ArrayLike,
-        q: npt.ArrayLike,
-    ) -> npt.ArrayLike:
-        """
-        Args:
-            xyz (npt.ArrayLike): joint origin in the urdf
-            rpy (npt.ArrayLike): joint orientation in the urdf
-            axis (npt.ArrayLike): joint axis in the urdf
-            q (npt.ArrayLike): joint angle value
-
-        Returns:
-            npt.ArrayLike: Homogeneous transform
-        """
-        # Check if q is batched to determine if we need to handle batching
-        q_is_batched = q.ndim > 0 and q.shape != ()
-
-        if q_is_batched:
-            # make all the joint properties batched
-            batch_size = q.shape[0]
-
-            # Ensure xyz is batched using standard numpy-style broadcasting
-            if xyz.ndim == 1:
-                xp = self._xp(xyz.array)
-                xyz_batched = xp.tile(xyz.array[None, :], (batch_size, 1))
-                xyz = self.factory.asarray(xyz_batched)
-
-            # Ensure rpy is batched
-            if rpy.ndim == 1:
-                xp = self._xp(rpy.array)
-                rpy_batched = xp.tile(rpy.array[None, :], (batch_size, 1))
-                rpy = self.factory.asarray(rpy_batched)
-
-            # Ensure axis is batched
-            if axis.ndim == 1:
-                xp = self._xp(axis.array)
-                axis_batched = xp.tile(axis.array[None, :], (batch_size, 1))
-                axis = self.factory.asarray(axis_batched)
-        R_rpy = self.R_from_RPY(rpy)
-        R_axis = self.R_from_axis_angle(axis, q)
-        R = R_rpy @ R_axis
-        return self.homogeneous(R, xyz)
-
-    def homogeneous(self, R, p):
-        # Ensure p has the right shape for concatenation
-        if p.ndim == R.ndim - 1:
-            p = self.factory.asarray(p.array[..., None])  # Add last dimension
-        top = self.concatenate([R, p], axis=-1)  # (...,3,4)
-        zeros_row = self.factory.zeros_like(R[..., :1, :])  # (...,1,3)
-        ones_col = self.factory.ones_like(R[..., :1, :1])  # (...,1,1)
-        bottom = self.concatenate([zeros_row, ones_col], axis=-1)  # (...,1,4)
-        return self.concatenate([top, bottom], axis=-2)  # (...,4,4)
-
-    def H_prismatic_joint(
-        self,
-        xyz: npt.ArrayLike,
-        rpy: npt.ArrayLike,
-        axis: npt.ArrayLike,
-        q: npt.ArrayLike,
-    ) -> npt.ArrayLike:
-        """
-        Args:
-            xyz (npt.ArrayLike): joint origin in the urdf
-            rpy (npt.ArrayLike): joint orientation in the urdf
-            axis (npt.ArrayLike): joint axis in the urdf
-            q (npt.ArrayLike): joint angle value
-
-        Returns:
-            npt.ArrayLike: Homogeneous transform
-        """
-        R = self.R_from_RPY(rpy)
-        p = xyz + q * axis
-        return self.homogeneous(R, p)
-
-    def H_from_Pos_RPY(self, xyz: npt.ArrayLike, rpy: npt.ArrayLike) -> npt.ArrayLike:
-        """
-        Args:
-            xyz (npt.ArrayLike): translation vector
-            rpy (npt.ArrayLike): rotation as rpy angles
-
-        Returns:
-            npt.ArrayLike: Homegeneous transform
-        """
-        R = self.R_from_RPY(rpy)
-        return self.homogeneous(R, xyz)
-
-    def R_from_RPY(self, rpy: npt.ArrayLike) -> npt.ArrayLike:
-        """
-        Args:
-           rpy (npt.ArrayLike): rotation as rpy angles
-
-        Returns:
-            npt.ArrayLike: Rotation matrix
-        """
-        return self.Rz(rpy[..., 2]) @ self.Ry(rpy[..., 1]) @ self.Rx(rpy[..., 0])
-
-    def X_revolute_joint(
-        self,
-        xyz: npt.ArrayLike,
-        rpy: npt.ArrayLike,
-        axis: npt.ArrayLike,
-        q: npt.ArrayLike,
-    ) -> npt.ArrayLike:
-        """
-        Args:
-            xyz (npt.ArrayLike): joint origin in the urdf
-            rpy (npt.ArrayLike): joint orientation in the urdf
-            axis (npt.ArrayLike): joint axis in the urdf
-            q (npt.ArrayLike): joint angle value
-
-        Returns:
-            npt.ArrayLike: Spatial transform of a revolute joint given its rotation angle
-        """
-        # TODO: give Featherstone reference
-        T = self.H_revolute_joint(xyz, rpy, axis, q)
-        R = self.swapaxes(T[..., :3, :3], -1, -2)
-        p = self.mxv(-R, T[..., :3, 3])
-        return self.spatial_transform(R, p)
-
-    def X_prismatic_joint(
-        self,
-        xyz: npt.ArrayLike,
-        rpy: npt.ArrayLike,
-        axis: npt.ArrayLike,
-        q: npt.ArrayLike,
-    ) -> npt.ArrayLike:
-        """
-        Args:
-            xyz (npt.ArrayLike): joint origin in the urdf
-            rpy (npt.ArrayLike): joint orientation in the urdf
-            axis (npt.ArrayLike): joint axis in the urdf
-            q (npt.ArrayLike): joint angle value
-
-        Returns:
-            npt.ArrayLike: Spatial transform of a prismatic joint given its increment
-        """
-        T = self.H_prismatic_joint(xyz, rpy, axis, q)
-        R = T[:3, :3].T
-        p = -T[:3, :3].T @ T[:3, 3]
-        return self.spatial_transform(R, p)
-
-    def X_fixed_joint(self, xyz: npt.ArrayLike, rpy: npt.ArrayLike) -> npt.ArrayLike:
-        """
-        Args:
-            xyz (npt.ArrayLike): joint origin in the urdf
-            rpy (npt.ArrayLike): joint orientation in the urdf
-
-        Returns:
-            npt.ArrayLike: Spatial transform of a fixed joint
-        """
-        T = self.H_from_Pos_RPY(xyz, rpy)
-        R = T[:3, :3].T
-        p = -T[:3, :3].T @ T[:3, 3]
-        return self.spatial_transform(R, p)
-
-    def _X_from_H(self, T):
-        R = self.swapaxes(T[..., :3, :3], -1, -2)
-        p = -(R @ T[..., :3, 3:4])[..., :, 0]
-        return self.spatial_transform(R, p)
-
-    def spatial_transform(self, R: npt.ArrayLike, p: npt.ArrayLike) -> npt.ArrayLike:
-        """
-        Args:
-            R (npt.ArrayLike): Rotation matrix
-            p (npt.ArrayLike): translation vector
-
-        Returns:
-            npt.ArrayLike: spatial transform
-        """
-
-        Sp = self.skew(p)  # (...,3,3)
-        zeros = self.factory.zeros_like(R)
-        top = self.concatenate([R, Sp @ R], axis=-1)  # (...,3,6)
-        bottom = self.concatenate([zeros, R], axis=-1)  # (...,3,6)
-        return self.concatenate([top, bottom], axis=-2)  # (...,6,6)
+    # --- Spatial inertia and cross products ---
 
     def spatial_inertia(
-        self,
-        inertia_matrix: npt.ArrayLike,
-        mass: npt.ArrayLike,
-        c: npt.ArrayLike,
-        rpy: npt.ArrayLike,
-    ) -> npt.ArrayLike:
-        """
-        Args:
-            inertia_matrix (npt.ArrayLike): inertia values from urdf
-            mass (npt.ArrayLike): mass value from urdf
-            c (npt.ArrayLike): origin of the link from urdf
-            rpy (npt.ArrayLike): orientation of the link from the urdf
+        self, inertia_matrix: ArrayT, mass: ArrayT, c: ArrayT, rpy: ArrayT
+    ) -> ArrayT:
+        r"""6x6 inertia at the link origin.
 
-        Returns:
-            npt.ArrayLike: the 6x6 inertia matrix expressed at the origin of the link (with rotation)
+        .. math::
+
+            \begin{bmatrix}
+                m 1_3 & -m c^\wedge \\
+                m c^\wedge & R I R^\top - m c^\wedge c^\wedge
+            \end{bmatrix}
+
+        Args:
+            inertia_matrix: 3x3 rotational inertia at the CoM, in the inertial frame.
+            mass: Link mass.
+            c: CoM position relative to the link origin.
+            rpy: Orientation of the inertial frame relative to the link origin.
         """
-        # Compute components
-        Sc = self.skew(c)
         R = self.R_from_RPY(rpy)
-        mass_I3 = self.sxm(mass, self.factory.eye(3))
-        mass_Sc = self.sxm(mass, Sc)
-        mass_Sc_T = self.swapaxes(mass_Sc, -1, -2)
+        m_Sc = self.sxm(mass, self.skew(c))
+        m_Sc_T = self.mT(m_Sc)
+        rotational = R @ inertia_matrix @ self.mT(R) + self.skew(c) @ m_Sc_T
+        return self.block([[self.sxm(mass, self.eye3), m_Sc_T], [m_Sc, rotational]])
 
-        rotated_inertia = R @ inertia_matrix @ self.swapaxes(R, -1, -2)
-        Sc_squared = Sc @ self.swapaxes(Sc, -1, -2)
-        bottom_right = rotated_inertia + self.sxm(mass, Sc_squared)
+    def spatial_cross(self, v: ArrayT, u: ArrayT) -> ArrayT:
+        r"""Motion cross product ``v x u``.
 
-        # Correct block placement:
-        top = self.concatenate([mass_I3, mass_Sc_T], axis=-1)  # (...,3,6)
-        bottom = self.concatenate([mass_Sc, bottom_right], axis=-1)  # (...,3,6)
-        return self.concatenate([top, bottom], axis=-2)  # (...,6,6)
+        .. math::
 
-    def spatial_inertia_with_parameters(self, inertia_matrix, mass, c, rpy):
+            \begin{bmatrix} v_1 \\ \omega_1 \end{bmatrix} \times
+            \begin{bmatrix} v_2 \\ \omega_2 \end{bmatrix} = \begin{bmatrix}
+                \omega_1 \times v_2 + v_1 \times \omega_2 \\ \omega_1 \times \omega_2
+            \end{bmatrix}
         """
-        Args:
-            I (npt.ArrayLike): inertia values parametric
-            mass (npt.ArrayLike): mass value parametric
-            c (npt.ArrayLike): origin of the link parametric
-            rpy (npt.ArrayLike): orientation of the link from urdf
-
-        Returns:
-            npt.ArrayLike: the 6x6 inertia matrix parametric expressed at the origin of the link (with rotation)
-        """
-        Sc = self.skew(c)
-        R = self.R_from_RPY(rpy)
-
-        mass_I3 = self.sxm(mass, self.factory.eye(3))
-        mass_Sc = self.sxm(mass, Sc)
-        mass_Sc_T = self.swapaxes(mass_Sc, -1, -2)
-
-        rotated_inertia = R @ inertia_matrix @ self.swapaxes(R, -1, -2)
-        Sc_squared = Sc @ self.swapaxes(Sc, -1, -2)
-        bottom_right = rotated_inertia + self.sxm(mass, Sc_squared)
-
-        # Correct block placement:
-        top = self.concatenate([mass_I3, mass_Sc_T], axis=-1)  # (...,3,6)
-        bottom = self.concatenate([mass_Sc, bottom_right], axis=-1)  # (...,3,6)
-        return self.concatenate([top, bottom], axis=-2)  # (...,6,6)
-
-    def spatial_skew(self, v: npt.ArrayLike) -> npt.ArrayLike:
-        """
-        Args:
-            v (npt.ArrayLike): 6D vector
-
-        Returns:
-            npt.ArrayLike: spatial skew matrix
-        """
-        omega = v[..., 3:]  # Angular part
-        vel = v[..., :3]  # Linear part
-
-        skew_omega = self.skew(omega)
-        skew_vel = self.skew(vel)
-        zeros = self.factory.zeros_like(skew_omega)
-
-        top = self.concatenate([skew_omega, skew_vel], axis=-1)  # (...,3,6)
-        bottom = self.concatenate([zeros, skew_omega], axis=-1)  # (...,3,6)
-        return self.concatenate([top, bottom], axis=-2)  # (...,6,6)
-
-    def spatial_skew_star(self, v: npt.ArrayLike) -> npt.ArrayLike:
-        """
-        Args:
-            v (npt.ArrayLike): 6D vector
-
-        Returns:
-            npt.ArrayLike: negative spatial skew matrix traspose
-        """
-        # return -self.spatial_skew(v).T
-        return -self.swapaxes(self.spatial_skew(v), -1, -2)
-
-    def adjoint(self, H: npt.ArrayLike) -> npt.ArrayLike:
-        """
-        Args:
-            H (npt.ArrayLike): Homogeneous transform
-        Returns:
-            npt.ArrayLike: adjoint matrix
-        """
-        R = H[..., :3, :3]
-        p = H[..., :3, 3]
-        return self.spatial_transform(R, p)
-
-    def adjoint_derivative(self, H: npt.ArrayLike, v: npt.ArrayLike) -> npt.ArrayLike:
-        """
-        Args:
-            H (npt.ArrayLike): Homogeneous transform
-            v (npt.ArrayLike): 6D twist
-        Returns:
-            npt.ArrayLike: adjoint matrix derivative
-        """
-
-        R = H[..., :3, :3]
-        p = H[..., :3, 3]
-        v_linear = v[..., :3]
-        v_angular = v[..., 3:]
-        Rdot = self.skew(v_angular) @ R
-        if v_angular.shape[-1] == 3:
-            # promote to column for consistent matmul semantics
-            omega_col = v_angular[..., None]
-            v_linear = v_linear[..., None]
-        else:
-            omega_col = v_angular
-            v_linear = v_linear
-
-        pdot = v_linear - self.skew(p) @ omega_col
-
-        Z = self.factory.zeros_like(R)
-        S = self.skew(pdot) @ R + self.skew(p) @ Rdot
-        top = self.concatenate([Rdot, S], axis=-1)  # (...,3,6)
-        bottom = self.concatenate([Z, Rdot], axis=-1)  # (...,3,6)
-        return self.concatenate([top, bottom], axis=-2)  # (...,6,6)
-
-    def mxv(self, m: npt.ArrayLike, v: npt.ArrayLike) -> npt.ArrayLike:
-        """
-        Args:
-            m (npt.ArrayLike): Matrix
-            v (npt.ArrayLike): Vector
-        Returns:
-            npt.ArrayLike: Result of matrix-vector multiplication
-        """
-        res = m @ v[..., None]
-        return res[..., 0]  # Remove the extra dimension
-
-    def vxs(self, v: npt.ArrayLike, s: npt.ArrayLike) -> npt.ArrayLike:
-        """
-        Args:
-            v (npt.ArrayLike): Vector
-            s (npt.ArrayLike): Scalar
-        Returns:
-            npt.ArrayLike: Result of vector cross product with scalar multiplication
-        """
-        if v.shape[-1] == 1:
-            v = v[..., 0]
-        s = s[..., None]  # Add extra dimension
-        return v * s
-
-    def adjoint_inverse(self, H: npt.ArrayLike) -> npt.ArrayLike:
-        """
-        Args:
-            H (npt.ArrayLike): Homogeneous transform
-        Returns:
-            npt.ArrayLike: adjoint matrix
-        """
-        R = H[..., :3, :3]
-        p = H[..., :3, 3:4]
-        RT = self.swapaxes(R, -1, -2)
-        return self.spatial_transform(RT, -(RT @ p)[..., :, 0])
-
-    def adjoint_inverse_derivative(
-        self, H: npt.ArrayLike, v: npt.ArrayLike
-    ) -> npt.ArrayLike:
-        """
-        Args:
-            H (npt.ArrayLike): Homogeneous transform
-            v (npt.ArrayLike): 6D twist
-        Returns:
-            npt.ArrayLike: adjoint matrix derivative
-        """
-        R = H[..., :3, :3]
-        p = H[..., :3, 3]
-        R_dot = self.skew(v[..., 3:]) @ R
-        p_dot = v[..., :3] - self.skew(p) @ v[..., 3:]
-        R_T = self.swapaxes(R, -1, -2)
-        R_dot_T = self.swapaxes(R_dot, -1, -2)
-        Z = self.factory.zeros_like(R)
-        TR = -R_dot_T @ self.skew(p) - R_T @ self.skew(p_dot)
-        top = self.concatenate([R_dot_T, TR], axis=-1)  # (...,3,6)
-        bottom = self.concatenate([Z, R_dot_T], axis=-1)  # (...,3,6)
-        return self.concatenate([top, bottom], axis=-2)  # (...,6,6)
-
-    def adjoint_mixed(self, H: npt.ArrayLike) -> npt.ArrayLike:
-        """
-        Args:
-            H (npt.ArrayLike): Homogeneous transform
-        Returns:
-            npt.ArrayLike: adjoint matrix
-        """
-        R = H[..., :3, :3]
-        Z = self.factory.zeros_like(R)
-        return self.concatenate(
-            [
-                self.concatenate([R, Z], axis=-1),
-                self.concatenate([Z, R], axis=-1),
-            ],
-            axis=-2,
+        w = self.angular(v)
+        linear = self.cross(w, self.linear(u)) + self.cross(
+            self.linear(v), self.angular(u)
         )
+        return self.concatenate([linear, self.cross(w, self.angular(u))])
 
-    def adjoint_mixed_inverse(self, H: npt.ArrayLike) -> npt.ArrayLike:
+    def spatial_cross_star(self, v: ArrayT, f: ArrayT) -> ArrayT:
+        r"""Force cross product ``v x* f``.
+
+        .. math::
+
+            \begin{bmatrix} v \\ \omega \end{bmatrix} \times^*
+            \begin{bmatrix} f \\ \mu \end{bmatrix} = \begin{bmatrix}
+                \omega \times f \\ v \times f + \omega \times \mu
+            \end{bmatrix}
         """
-        Args:
-            H (npt.ArrayLike): Homogeneous transform
-        Returns:
-            npt.ArrayLike: adjoint matrix
-        """
-        RT = self.swapaxes(H[..., :3, :3], -1, -2)
-        Z = self.zeros_like(RT)
-        return self.concatenate(
-            [self.concatenate([RT, Z], axis=-1), self.concatenate([Z, RT], axis=-1)],
-            axis=-2,
+        w = self.angular(v)
+        angular = self.cross(self.linear(v), self.linear(f)) + self.cross(
+            w, self.angular(f)
         )
+        return self.concatenate([self.cross(w, self.linear(f)), angular])
 
-    def adjoint_mixed_derivative(
-        self, H: npt.ArrayLike, v: npt.ArrayLike
-    ) -> npt.ArrayLike:
-        """
-        Args:
-            H (npt.ArrayLike): Homogeneous transform
-            v (npt.ArrayLike): 6D twist
-        Returns:
-            npt.ArrayLike: adjoint matrix derivative
-        """
-        R = H[..., :3, :3]
-        omega = v[..., 3:]
-        R_dot = self.skew(omega) @ R
-        Z = self.factory.zeros_like(R_dot)
-        top = self.concatenate([R_dot, Z], axis=-1)  # (...,3,6)
-        bottom = self.concatenate([Z, R_dot], axis=-1)  # (...,3,6)
-        return self.concatenate([top, bottom], axis=-2)  # (...,6,6)
+    def spatial_skew(self, v: ArrayT) -> ArrayT:
+        r"""6x6 matrix form of the motion cross product ``v x``.
 
-    def adjoint_mixed_inverse_derivative(
-        self, H: npt.ArrayLike, v: npt.ArrayLike
-    ) -> npt.ArrayLike:
-        """
-        Args:
-            H (npt.ArrayLike): Homogeneous transform
-            v (npt.ArrayLike): 6D twist
-        Returns:
-            npt.ArrayLike: adjoint matrix derivative
-        """
-        R = H[:3, :3]
-        R_dot = self.skew(v[3:]) @ R
-        X = self.factory.zeros(6, 6)
-        X[:3, :3] = R_dot.T
-        X[3:6, 3:6] = R_dot.T
-        return X
+        .. math::
 
-    def homogeneous_inverse(self, H: npt.ArrayLike) -> npt.ArrayLike:
+            \begin{bmatrix} \omega^\wedge & v^\wedge \\ 0 & \omega^\wedge \end{bmatrix}
         """
-        Args:
-            H (npt.ArrayLike): Homogeneous transform
-        Returns:
-            npt.ArrayLike: inverse of the homogeneous transform
-        """
-        R = H[..., :3, :3]  # (...,3,3)
-        p = H[..., :3, 3:4]  # (...,3,1)
-        R_T = self.swapaxes(R, -1, -2)  # (...,3,3)
-        Rp = -(R_T @ p)  # (...,3,1)
+        W = self.skew(self.angular(v))
+        return self.block([[W, self.skew(self.linear(v))], [self.zeros3x3, W]])
 
-        top = self.concatenate([R_T, Rp], axis=-1)  # (...,3,4)
+    # --- Adjoints, one triplet per velocity representation ---
 
-        last_row = self.factory.zeros(H.shape[:-2] + (1, 4))
-        last_row = last_row + self.factory.asarray([0, 0, 0, 1])
+    def _block_diagonal(self, R: ArrayT) -> ArrayT:
+        return self.block([[R, self.zeros3x3], [self.zeros3x3, R]])
 
-        return self.concatenate([top, last_row], axis=-2)  # (...,4,4)
+    def spatial_transform(self, R: ArrayT, p: ArrayT) -> ArrayT:
+        r"""6x6 motion transform from a rotation and a translation.
 
-    def zeros(self, *x: int) -> npt.ArrayLike:
-        """
-        Args:
-            x (int): dimension
-        Returns:
-            npt.ArrayLike: zero matrix of dimension x
-        """
-        return self.factory.zeros(*x)
+        .. math::
 
-    def eye(self, x: int) -> npt.ArrayLike:
+            X = \begin{bmatrix} R & p^\wedge R \\ 0 & R \end{bmatrix}
         """
-        Args:
-            x (int): dimension
-        Returns:
-            npt.ArrayLike: identity matrix of dimension x
-        """
-        return self.factory.eye(x)
+        return self.block([[R, self.skew(p) @ R], [self.zeros3x3, R]])
 
-    def asarray(self, x: npt.ArrayLike) -> npt.ArrayLike:
-        """
-        Args:
-            x (npt.ArrayLike): array
-        Returns:
-            npt.ArrayLike: array
-        """
-        return self.factory.asarray(x)
+    def adjoint(self, H: ArrayT) -> ArrayT:
+        r"""Motion transform associated with ``H`` (inertial-fixed representation).
 
-    def zeros_like(self, x: npt.ArrayLike) -> npt.ArrayLike:
-        """
-        Args:
-            x (npt.ArrayLike): array
-        Returns:
-            npt.ArrayLike: zero array with the same shape as x
-        """
-        return self.factory.zeros_like(x)
+        .. math::
 
-    def ones_like(self, x: npt.ArrayLike) -> npt.ArrayLike:
+            X(H) = \begin{bmatrix} R & p^\wedge R \\ 0 & R \end{bmatrix}
         """
-        Args:
-            x (npt.ArrayLike): array
-        Returns:
-            npt.ArrayLike: one array with the same shape as x
+        return self.spatial_transform(self.rotation(H), self.translation(H))
+
+    def adjoint_inverse(self, H: ArrayT) -> ArrayT:
+        r"""Inverse of :meth:`adjoint`.
+
+        .. math::
+
+            X(H)^{-1} = X(H^{-1})
+                = \begin{bmatrix} R^\top & -R^\top p^\wedge \\ 0 & R^\top \end{bmatrix}
         """
-        return self.factory.ones_like(x)
+        R_T = self.mT(self.rotation(H))
+        return self.spatial_transform(R_T, -self.mxv(R_T, self.translation(H)))
+
+    def adjoint_derivative(self, H: ArrayT, v: ArrayT) -> ArrayT:
+        r"""Time derivative of :meth:`adjoint` for the inertial-fixed twist ``v``.
+
+        .. math::
+
+            \dot{X} = \begin{bmatrix} \omega^\wedge & v^\wedge \\ 0 & \omega^\wedge \end{bmatrix} X
+        """
+        return self.spatial_skew(v) @ self.adjoint(H)
+
+    def adjoint_mixed(self, H: ArrayT) -> ArrayT:
+        """Motion transform ``diag(R, R)`` of the mixed representation."""
+        return self._block_diagonal(self.rotation(H))
+
+    def adjoint_mixed_inverse(self, H: ArrayT) -> ArrayT:
+        """Inverse of :meth:`adjoint_mixed`."""
+        return self._block_diagonal(self.mT(self.rotation(H)))
+
+    def adjoint_mixed_derivative(self, H: ArrayT, v: ArrayT) -> ArrayT:
+        r"""Time derivative of :meth:`adjoint_mixed` for the mixed twist ``v``.
+
+        .. math::
+
+            \dot{X} = \begin{bmatrix} \omega^\wedge R & 0 \\ 0 & \omega^\wedge R \end{bmatrix}
+        """
+        return self._block_diagonal(self.skew(self.angular(v)) @ self.rotation(H))
+
+    def adjoint_body(self, H: ArrayT) -> ArrayT:
+        """Motion transform of the body-fixed representation: the identity."""
+        return self.broadcast_to(self.eye6, H.shape[:-2] + (6, 6))
+
+    def adjoint_body_derivative(self, H: ArrayT, v: ArrayT) -> ArrayT:
+        """Time derivative of :meth:`adjoint_body`: zero."""
+        return self.broadcast_to(self.zeros6x6, H.shape[:-2] + (6, 6))

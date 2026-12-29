@@ -2,11 +2,18 @@ name: Test adam with conda-forge dependencies
 
 on:
   push:
+    branches:
+      - main
   pull_request:
   schedule:
   # * is a special character in YAML so you have to quote this string
   # Execute a "nightly" build at 2 AM UTC
   - cron:  '0 2 * * *'
+
+# A new push to a pull request stops the tests of its previous commits.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: true
 
 jobs:
   build-with-conda-forge-dependencies:
@@ -74,6 +81,6 @@ jobs:
       if: contains(matrix.os, 'windows')
       run: |
           # Skip additional dependencies not available on Windows
-          pytest -v --ignore-glob=*Jax* --ignore-glob=*pytorch*
+          pytest -v --ignore-glob=*jax* --ignore-glob=*pytorch*
 
 

@@ -16,5 +16,4 @@ myst-parser
 graphviz
 mock
 sphinx-autoapi
-adam-robotics[all]
 idyntree

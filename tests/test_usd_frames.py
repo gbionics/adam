@@ -6,6 +6,7 @@ import pytest
 pxr = pytest.importorskip("pxr")
 
 from pxr import Gf, Usd, UsdGeom, UsdPhysics
+from scipy.spatial.transform import Rotation
 
 from adam.numpy.computations import KinDynComputations
 
@@ -106,3 +107,13 @@ def test_xform_frame_not_in_links(kindyn):
     link_names = set(kindyn.rbdalgos.model.links.keys())
     assert "tip" not in link_names
     assert "sensor_frame" not in link_names
+
+
+def test_usd_scaled_frame(usd_stage):
+    tool = UsdGeom.Xform.Define(usd_stage, "/Robot/base/tool")
+    tool.AddRotateXOp().Set(40.0)
+    tool.AddScaleOp().Set(Gf.Vec3f(2, 3, 0.5))
+    kindyn = KinDynComputations.from_usd_stage(usd_stage)
+    H = kindyn.forward_kinematics("tool", np.eye(4), [0.0])
+    expected = Rotation.from_euler("x", 40, degrees=True).as_matrix()
+    np.testing.assert_allclose(H[:3, :3], expected, atol=1e-6)

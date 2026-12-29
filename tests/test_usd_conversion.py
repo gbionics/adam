@@ -4,7 +4,7 @@ from conftest import RobotCfg, State
 
 from adam.model import Model, build_model_factory
 from adam.numpy.computations import KinDynComputations
-from adam.numpy.numpy_like import SpatialMath
+from adam.numpy.spatial_math import SpatialMath
 
 
 @pytest.fixture(scope="module")
@@ -99,14 +99,34 @@ def test_model_to_usd_preserves_rotated_inertial_frame(tmp_path):
     usd_link = model_usd.links["base"]
 
     np.testing.assert_allclose(
-        usd_link.inertial.origin.xyz.array,
-        original_link.inertial.origin.xyz.array,
+        usd_link.inertial.origin.xyz,
+        original_link.inertial.origin.xyz,
         atol=1e-6,
         rtol=1e-6,
     )
     np.testing.assert_allclose(
-        usd_link.spatial_inertia().array,
-        original_link.spatial_inertia().array,
+        usd_link.spatial_inertia(),
+        original_link.spatial_inertia(),
         atol=1e-6,
         rtol=1e-6,
     )
+
+
+def test_model_to_usd_preserves_the_joint_axis_in_double_precision(tmp_path):
+    link = """<link name="{}"><inertial><mass value="1"/>
+        <inertia ixx="1" iyy="1" izz="1" ixy="0" ixz="0" iyz="0"/></inertial></link>"""
+    urdf = f"""<robot name="robot">{link.format("base")}{link.format("tip")}
+        <joint name="joint" type="continuous">
+          <parent link="base"/><child link="tip"/><axis xyz="1 2 3"/>
+        </joint></robot>"""
+    model = KinDynComputations(urdf, ["joint"]).model
+    usd_path = model.to_usd(tmp_path / "robot.usda")
+
+    axis = KinDynComputations.from_usd(usd_path).model.joints["joint"].axis
+    np.testing.assert_allclose(axis, model.joints["joint"].axis, rtol=0, atol=1e-15)
+
+
+def test_usd_conversion_preserves_names_invalid_in_usd(usd_stage):
+    model = KinDynComputations.from_usd_stage(usd_stage).model
+    assert set(model.links) == {"base", "child-1"}
+    assert model.actuated_joints == ["joint"]

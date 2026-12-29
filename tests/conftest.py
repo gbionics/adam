@@ -3,6 +3,10 @@ import logging
 import os
 from itertools import product
 
+# By default JAX reserves 75% of the GPU, which the tests share with PyTorch. It must be
+# set before JAX is initialized.
+os.environ.setdefault("XLA_PYTHON_CLIENT_PREALLOCATE", "false")
+
 import icub_models
 import idyntree.bindings as idyntree
 import numpy as np
@@ -38,6 +42,7 @@ class IDynFunctionValues:
     bias_force: np.ndarray
     coriolis_term: np.ndarray
     gravity_term: np.ndarray
+    inverse_dynamics: np.ndarray
 
 
 @dataclasses.dataclass
@@ -65,6 +70,37 @@ ROBOTS = [
 
 # l_sole is a frame; l_ankle_2 is the actual link it is attached to.
 ROOT_LINKS = [None, "l_ankle_2"]
+
+
+REDUCED_JOINTS = ["torso_pitch", "l_shoulder_pitch", "l_elbow", "l_hip_pitch", "l_knee"]
+# Every method as a function of the same inputs, for the tests of autograd.
+KINDYN_METHODS = {
+    "mass_matrix": lambda kd, H, s, v, sd, tau: kd.mass_matrix(H, s),
+    "centroidal_momentum_matrix": lambda kd, H, s, v, sd, tau: (
+        kd.centroidal_momentum_matrix(H, s)
+    ),
+    "forward_kinematics": lambda kd, H, s, v, sd, tau: (
+        kd.forward_kinematics("l_sole", H, s)
+    ),
+    "link_poses": lambda kd, H, s, v, sd, tau: kd.link_poses(H, s)["head"],
+    "jacobian": lambda kd, H, s, v, sd, tau: kd.jacobian("l_sole", H, s),
+    "relative_jacobian": lambda kd, H, s, v, sd, tau: kd.relative_jacobian("l_sole", s),
+    "jacobian_dot": lambda kd, H, s, v, sd, tau: kd.jacobian_dot("l_sole", H, s, v, sd),
+    "CoM_position": lambda kd, H, s, v, sd, tau: kd.CoM_position(H, s),
+    "CoM_jacobian": lambda kd, H, s, v, sd, tau: kd.CoM_jacobian(H, s),
+    "bias_force": lambda kd, H, s, v, sd, tau: kd.bias_force(H, s, v, sd),
+    "coriolis_term": lambda kd, H, s, v, sd, tau: kd.coriolis_term(H, s, v, sd),
+    "gravity_term": lambda kd, H, s, v, sd, tau: kd.gravity_term(H, s),
+    # The velocities and the torques are also used as accelerations and wrenches.
+    "inverse_dynamics": lambda kd, H, s, v, sd, tau: (
+        kd.inverse_dynamics(H, s, v, sd, v, tau, {"l_sole": v})
+    ),
+    "aba": lambda kd, H, s, v, sd, tau: kd.aba(H, s, v, sd, tau),
+    # The base velocity is also used as wrench, to cover the gradient of the latter.
+    "aba_external_wrenches": lambda kd, H, s, v, sd, tau: (
+        kd.aba(H, s, v, sd, tau, {"l_sole": v})
+    ),
+}
 
 
 def get_robot_model_path(robot_name: str) -> str:
@@ -296,6 +332,27 @@ def compute_idyntree_values(
         )
     )
 
+    # inverse_dynamics
+    # the velocities are also used as accelerations
+    kin_dyn.setRobotState(
+        state.H, state.joints_pos, state.base_vel, state.joints_vel, state.gravity
+    )
+    idyn_inverse_dynamics = idyntree.FreeFloatingGeneralizedTorques(kin_dyn.model())
+    no_wrenches = idyntree.LinkWrenches(kin_dyn.model())
+    no_wrenches.zero()
+    assert kin_dyn.inverseDynamics(
+        idyntree.Vector6(state.base_vel),
+        idyntree.VectorDynSize(state.joints_vel),
+        no_wrenches,
+        idyn_inverse_dynamics,
+    )
+    idyn_inverse_dynamics = np.concatenate(
+        (
+            idyn_inverse_dynamics.baseWrench().toNumPy(),
+            idyn_inverse_dynamics.jointTorques().toNumPy(),
+        )
+    )
+
     return IDynFunctionValues(
         mass_matrix=idyn_mass_matrix,
         centroidal_momentum_matrix=idyn_cmm,
@@ -311,6 +368,7 @@ def compute_idyntree_values(
         bias_force=idyn_bias_force,
         coriolis_term=idyn_coriolis_term,
         gravity_term=idyn_gravity_term,
+        inverse_dynamics=idyn_inverse_dynamics,
     )
 
 
@@ -327,3 +385,35 @@ def to_numpy(x):
     if x.device.type == "cuda":
         x = x.cpu()
     return x.detach().numpy()
+
+
+INERTIAL = """<inertial><mass value="1"/>
+<inertia ixx="1" iyy="1" izz="1" ixy="0" ixz="0" iyz="0"/></inertial>"""
+
+
+def two_link_urdf(
+    joint_type="revolute",
+    limit='<limit lower="-1" upper="2" effort="3" velocity="4"/>',
+    visual="",
+    joint_origin='<origin xyz="0 0 1"/>',
+    child="child",
+    extra="",
+) -> str:
+    """Small robot for the cases that the other robots do not include."""
+    return f"""<robot name="robot">{extra}
+    <link name="base">{INERTIAL}{visual}</link>
+    <link name="{child}">{INERTIAL}</link>
+    <joint name="joint" type="{joint_type}">
+      <parent link="base"/><child link="{child}"/>{joint_origin}
+      <axis xyz="0 1 0"/>{limit}
+    </joint></robot>"""
+
+
+@pytest.fixture
+def usd_stage():
+    """Stage of a robot with a link name that is invalid in USD."""
+    pytest.importorskip("pxr")
+    from adam.model.conversions.usd import model_to_usd_stage
+    from adam.numpy import KinDynComputations
+
+    return model_to_usd_stage(KinDynComputations(two_link_urdf(child="child-1")).model)

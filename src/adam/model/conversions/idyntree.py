@@ -1,143 +1,69 @@
-import idyntree.bindings
-import numpy as np
-import urdf_parser_py.urdf
-import casadi as cs
+import idyntree.bindings as idyntree
 
-from adam.model.abc_factories import Joint, Link
+from adam.core.array_ops import to_numpy, to_scalar
+from adam.model.abc_factories import Joint, Link, Pose
 from adam.model.model import Model
 from adam.model.visuals import (
     BoxVisualGeometry,
     CylinderVisualGeometry,
-    EmbeddedMeshVisualGeometry,
     MeshVisualGeometry,
     SphereVisualGeometry,
     Visual,
 )
-from adam.core.spatial_math import ArrayLike
 
 
-def _to_sequence(x) -> list[float]:
-    """Coerce array-like objects to a plain Python list of floats.
-
-    Supports:
-    - CasADi DM, SX, MX (uses .full() when available)
-    - Objects exposing an `array` attribute (e.g., CasadiLike wrapper)
-    - numpy arrays, lists, tuples and other iterables
-    - scalars
-    """
-    # Unwrap wrapper that stores the underlying array in `.array`
-    val = x.array if isinstance(x, ArrayLike) else x
-    if isinstance(val, (cs.DM, cs.SX, cs.MX)):
-        # Convert to full() representation and flatten to 1D list
-        dm_full = cs.DM(val).full()
-        val = [float(v) for row in dm_full for v in row]
-        return val
-
-    for i, v in enumerate(val):
-        if isinstance(v, ArrayLike):
-            val[i] = (
-                cs.DM(v).full() if isinstance(v, (cs.DM, cs.SX, cs.MX)) else v.array
-            )
-    # Handle CasADi types if available. It should be already a casadi type, but let's be safe
-    val = cs.DM(val).full() if isinstance(val, (cs.DM)) else val
-    return [float(v) for v in val]
+def _to_idyntree_transform(pose: Pose) -> idyntree.Transform:
+    return idyntree.Transform(
+        idyntree.Rotation.RPY(*to_numpy(pose.rpy).tolist()),
+        idyntree.Position(*to_numpy(pose.xyz).tolist()),
+    )
 
 
-def _to_scalar(x) -> float:
-    """Coerce a scalar-like object to float (supports CasADi and wrappers)."""
-    # Unwrap wrapper that stores the underlying array in `.array`
-    val = x.array if isinstance(x, ArrayLike) else x
-    # Handle CasADi types if available. It should be already a casadi type, but let's be safe
-    if isinstance(val, (cs.DM, cs.SX, cs.MX)):
-        dm_full = cs.DM(val).full()
-        # `full()` returns a NumPy array; flatten and extract the single scalar
-        val = dm_full.flat[0]
-    return float(val)
-
-
-def to_idyntree_solid_shape(
-    visual: urdf_parser_py.urdf.Visual | Visual,
-) -> idyntree.bindings.SolidShape:
+def to_idyntree_solid_shape(visual: Visual) -> idyntree.SolidShape:
     """
     Args:
-        visual (urdf_parser_py.urdf.Visual): the visual to convert
+        visual (Visual): the visual to convert
 
     Returns:
         iDynTree.SolidShape: the iDynTree solid shape
     """
-    visual_position = idyntree.bindings.Position.FromPython(
-        _to_sequence(visual.origin.xyz)
-    )
-    visual_rotation = idyntree.bindings.Rotation.RPY(*_to_sequence(visual.origin.rpy))
-    visual_transform = idyntree.bindings.Transform()
-    visual_transform.setRotation(visual_rotation)
-    visual_transform.setPosition(visual_position)
-    material_name = (
-        visual.material.name
-        if hasattr(visual.material, "name") and visual.material is not None
-        else (getattr(visual, "name", None) or "visual")
-    )
-    material = idyntree.bindings.Material(material_name)
-    if (
-        visual.material is not None
-        and getattr(visual.material, "color", None) is not None
-    ):
-        color = idyntree.bindings.Vector4()
-        color[0] = visual.material.color.rgba[0]
-        color[1] = visual.material.color.rgba[1]
-        color[2] = visual.material.color.rgba[2]
-        color[3] = visual.material.color.rgba[3]
-        material.setColor(color)
-    if (
-        visual.material is not None
-        and hasattr(visual.material, "rgba")
-        and visual.material.rgba is not None
-    ):
-        color = idyntree.bindings.Vector4()
-        color[0] = visual.material.rgba[0]
-        color[1] = visual.material.rgba[1]
-        color[2] = visual.material.rgba[2]
-        color[3] = visual.material.rgba[3]
-        material.setColor(color)
-    if isinstance(visual.geometry, (urdf_parser_py.urdf.Box, BoxVisualGeometry)):
-        output = idyntree.bindings.Box()
-        output.setX(visual.geometry.size[0])
-        output.setY(visual.geometry.size[1])
-        output.setZ(visual.geometry.size[2])
-        output.setLink_H_geometry(visual_transform)
-        return output
-    if isinstance(
-        visual.geometry, (urdf_parser_py.urdf.Cylinder, CylinderVisualGeometry)
-    ):
-        output = idyntree.bindings.Cylinder()
-        output.setRadius(visual.geometry.radius)
-        output.setLength(visual.geometry.length)
-        output.setLink_H_geometry(visual_transform)
-        return output
-    if isinstance(visual.geometry, (urdf_parser_py.urdf.Sphere, SphereVisualGeometry)):
-        output = idyntree.bindings.Sphere()
-        output.setRadius(visual.geometry.radius)
-        output.setLink_H_geometry(visual_transform)
-        return output
-    if isinstance(visual.geometry, (urdf_parser_py.urdf.Mesh, MeshVisualGeometry)):
-        output = idyntree.bindings.ExternalMesh()
-        output.setFilename(visual.geometry.filename)
-        output.setScale(visual.geometry.scale)
-        output.setLink_H_geometry(visual_transform)
-        return output
-    if isinstance(visual.geometry, EmbeddedMeshVisualGeometry):
-        raise NotImplementedError(
-            "Embedded mesh visuals are not supported by iDynTree conversion."
-        )
+    geometry = visual.geometry
+    match geometry:
+        case BoxVisualGeometry():
+            output = idyntree.Box()
+            output.setX(geometry.size[0])
+            output.setY(geometry.size[1])
+            output.setZ(geometry.size[2])
+        case CylinderVisualGeometry():
+            output = idyntree.Cylinder()
+            output.setRadius(geometry.radius)
+            output.setLength(geometry.length)
+        case SphereVisualGeometry():
+            output = idyntree.Sphere()
+            output.setRadius(geometry.radius)
+        case MeshVisualGeometry():
+            output = idyntree.ExternalMesh()
+            output.setFilename(geometry.filename)
+            output.setScale(geometry.scale)
+        case _:
+            raise NotImplementedError(
+                f"{type(geometry).__name__} is not supported by the iDynTree conversion"
+            )
 
-    raise NotImplementedError(
-        f"The visual type {visual.geometry.__class__} is not supported"
-    )
+    material = idyntree.Material(visual.name or "visual")
+    if visual.material is not None and visual.material.rgba is not None:
+        color = idyntree.Vector4()
+        for i, channel in enumerate(visual.material.rgba):
+            color[i] = channel
+        material.setColor(color)
+    output.setMaterial(material)
+    output.setLink_H_geometry(_to_idyntree_transform(visual.origin))
+    return output
 
 
 def to_idyntree_link(
     link: Link,
-) -> tuple[idyntree.bindings.Link, list[idyntree.bindings.SolidShape]]:
+) -> tuple[idyntree.Link, list[idyntree.SolidShape]]:
     """
     Args:
         link (Link): the link to convert
@@ -145,40 +71,26 @@ def to_idyntree_link(
     Returns:
         A tuple containing the iDynTree link and the iDynTree solid shapes
     """
-    output = idyntree.bindings.Link()
-    input_inertia = link.inertial.inertia
-    inertia_matrix = np.array(
-        [
-            [input_inertia.ixx, input_inertia.ixy, input_inertia.ixz],
-            [input_inertia.ixy, input_inertia.iyy, input_inertia.iyz],
-            [input_inertia.ixz, input_inertia.iyz, input_inertia.izz],
-        ]
-    )
-    inertia_rotation = idyntree.bindings.Rotation.RPY(
-        *_to_sequence(link.inertial.origin.rpy)
-    )
-    idyn_spatial_rotational_inertia = idyntree.bindings.RotationalInertia()
+    inertia_matrix = to_numpy(link.inertial.inertia)
+    inertia = idyntree.RotationalInertia()
     for i in range(3):
         for j in range(3):
-            idyn_spatial_rotational_inertia.setVal(i, j, inertia_matrix[i, j])
-    rotated_inertia = inertia_rotation * idyn_spatial_rotational_inertia
-    idyn_spatial_inertia = idyntree.bindings.SpatialInertia()
-    com_position = idyntree.bindings.Position.FromPython(
-        _to_sequence(link.inertial.origin.xyz)
+            inertia.setVal(i, j, inertia_matrix[i, j])
+    origin = _to_idyntree_transform(link.inertial.origin)
+    spatial_inertia = idyntree.SpatialInertia()
+    spatial_inertia.fromRotationalInertiaWrtCenterOfMass(
+        to_scalar(link.inertial.mass),
+        origin.getPosition(),
+        origin.getRotation() * inertia,
     )
-    idyn_spatial_inertia.fromRotationalInertiaWrtCenterOfMass(
-        _to_scalar(link.inertial.mass),
-        com_position,
-        rotated_inertia,
-    )
-    output.setInertia(idyn_spatial_inertia)
-
+    output = idyntree.Link()
+    output.setInertia(spatial_inertia)
     return output, [to_idyntree_solid_shape(v) for v in link.visuals]
 
 
 def to_idyntree_joint(
     joint: Joint, parent_index: int, child_index: int
-) -> idyntree.bindings.IJoint:
+) -> idyntree.IJoint:
     """
     Args:
         joint (Joint): the joint to convert
@@ -187,49 +99,30 @@ def to_idyntree_joint(
     Returns:
         iDynTree.bindings.IJoint: the iDynTree joint
     """
+    rest_transform = _to_idyntree_transform(joint.origin)
+    match joint.type:
+        case "fixed":
+            return idyntree.FixedJoint(parent_index, child_index, rest_transform)
+        case "revolute" | "continuous":
+            output = idyntree.RevoluteJoint()
+        case "prismatic":
+            output = idyntree.PrismaticJoint()
+        case _:
+            raise NotImplementedError(f"The joint type {joint.type} is not supported")
 
-    rest_position = idyntree.bindings.Position.FromPython(
-        _to_sequence(joint.origin.xyz)
+    axis = idyntree.Axis(
+        idyntree.Direction(*to_numpy(joint.axis).tolist()), idyntree.Position.Zero()
     )
-    rest_rotation = idyntree.bindings.Rotation.RPY(*_to_sequence(joint.origin.rpy))
-    rest_transform = idyntree.bindings.Transform()
-    rest_transform.setRotation(rest_rotation)
-    rest_transform.setPosition(rest_position)
-
-    if joint.type == "fixed":
-        return idyntree.bindings.FixedJoint(parent_index, child_index, rest_transform)
-
-    direction = idyntree.bindings.Direction(*_to_sequence(joint.axis))
-    origin = idyntree.bindings.Position.Zero()
-    axis = idyntree.bindings.Axis()
-    axis.setDirection(direction)
-    axis.setOrigin(origin)
-
-    if joint.type in ["revolute", "continuous"]:
-        output = idyntree.bindings.RevoluteJoint()
-        output.setAttachedLinks(parent_index, child_index)
-        output.setRestTransform(rest_transform)
-        output.setAxis(axis, child_index, parent_index)
-        if joint.limit is not None and joint.type == "revolute":
-            output.setPosLimits(
-                0, _to_scalar(joint.limit.lower), _to_scalar(joint.limit.upper)
-            )
-        return output
-    if joint.type in ["prismatic"]:
-        output = idyntree.bindings.PrismaticJoint()
-        output.setAttachedLinks(parent_index, child_index)
-        output.setRestTransform(rest_transform)
-        output.setAxis(axis, child_index, parent_index)
-        if joint.limit is not None:
-            output.setPosLimits(
-                0, _to_scalar(joint.limit.lower), _to_scalar(joint.limit.upper)
-            )
-        return output
-
-    NotImplementedError(f"The joint type {joint.type} is not supported")
+    output.setAttachedLinks(parent_index, child_index)
+    output.setRestTransform(rest_transform)
+    output.setAxis(axis, child_index, parent_index)
+    if joint.type != "continuous":
+        output.enablePosLimits(True)
+        output.setPosLimits(0, joint.limit.lower, joint.limit.upper)
+    return output
 
 
-def to_idyntree_model(model: Model) -> idyntree.bindings.Model:
+def to_idyntree_model(model: Model) -> idyntree.Model:
     """
     Args:
         model (Model): the model to convert
@@ -237,53 +130,31 @@ def to_idyntree_model(model: Model) -> idyntree.bindings.Model:
     Returns:
         iDynTree.Model: the iDynTree model
     """
-
-    output = idyntree.bindings.Model()
-    output_visuals = []
-    links_map = {}
-
+    output = idyntree.Model()
+    links_visuals = []
     for node in model.tree:
         link, visuals = to_idyntree_link(node.link)
-        link_index = output.addLink(node.name, link)
-        assert output.isValidLinkIndex(link_index)
-        assert link_index == len(output_visuals)
-        output_visuals.append(visuals)
-        links_map[node.name] = link_index
+        output.addLink(node.name, link)
+        links_visuals.append(visuals)
 
-    for i, visuals in enumerate(output_visuals):
+    for i, visuals in enumerate(links_visuals):
         output.visualSolidShapes().clearSingleLinkSolidShapes(i)
         for visual in visuals:
             output.visualSolidShapes().addSingleLinkSolidShape(i, visual)
 
-    for node in model.tree:
-        for j in node.arcs:
-            assert j.name not in model.frames
-            joint = to_idyntree_joint(j, links_map[j.parent], links_map[j.child])
-            joint_index = output.addJoint(j.name, joint)
-            assert output.isValidJointIndex(joint_index)
-
-    frames_list = [f + "_fixed_joint" for f in model.frames]
-    for name in model.joints:
-        if name in frames_list:
-            joint = model.joints[name]
-            frame_position = idyntree.bindings.Position.FromPython(
-                _to_sequence(joint.origin.xyz)
+    # The joints keep their original direction, also when the model is re-rooted: the base
+    # is the first link added.
+    for joint in model.joints.values():
+        if joint.child in model.frames:
+            assert output.addAdditionalFrameToLink(
+                joint.parent, joint.child, _to_idyntree_transform(joint.origin)
             )
-            frame_transform = idyntree.bindings.Transform()
-            frame_transform.setRotation(
-                idyntree.bindings.Rotation.RPY(*_to_sequence(joint.origin.rpy))
-            )
-            frame_transform.setPosition(frame_position)
-            frame_name = joint.name.replace("_fixed_joint", "")
+        else:
+            parent, child = map(output.getLinkIndex, (joint.parent, joint.child))
+            index = output.addJoint(joint.name, to_idyntree_joint(joint, parent, child))
+            assert output.isValidJointIndex(index)
 
-            ok = output.addAdditionalFrameToLink(
-                joint.parent,
-                frame_name,
-                frame_transform,
-            )
-            assert ok
-
-    model_reducer = idyntree.bindings.ModelLoader()
+    model_reducer = idyntree.ModelLoader()
     model_reducer.loadReducedModelFromFullModel(output, model.actuated_joints)
     output_reduced = model_reducer.model().copy()
 

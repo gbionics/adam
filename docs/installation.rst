@@ -1,7 +1,7 @@
 Installation
 ============
 
-adam requires Python 3.10 or later. Install it using your preferred package manager.
+adam requires Python 3.11 or later. Install it using your preferred package manager.
 
 Quickstart
 ----------

@@ -6,7 +6,7 @@ import idyntree.bindings as idyntree
 import urdf_usd_converter
 from adam.model import Model, build_model_factory
 from adam.numpy import KinDynComputations
-from adam.numpy.numpy_like import SpatialMath
+from adam.numpy.spatial_math import SpatialMath
 
 
 @pytest.fixture(scope="module")
@@ -177,13 +177,6 @@ def test_aba(setup_test):
     assert residual == pytest.approx(0.0, abs=1e-4)
 
 
-@pytest.mark.xfail(
-    reason=(
-        "urdf-usd-converter currently preserves rotated inertial tensors using the "
-        "opposite URDF inertial-axis convention from adam/idyntree for this minimal case"
-    ),
-    strict=False,
-)
 def test_newton_usd_preserves_rotated_inertial_frame(tmp_path):
     urdf = """
     <robot name="rotated_inertia">
@@ -228,26 +221,26 @@ def test_newton_usd_preserves_rotated_inertial_frame(tmp_path):
     usd_link = model_usd.links["base"]
 
     np.testing.assert_allclose(
-        original_link.inertial.origin.xyz.array,
+        original_link.inertial.origin.xyz,
         idyntree_base.getInertia().getCenterOfMass().toNumPy(),
         atol=1e-6,
         rtol=1e-6,
     )
     np.testing.assert_allclose(
-        original_link.spatial_inertia().array,
+        original_link.spatial_inertia(),
         idyntree_base.getInertia().asMatrix().toNumPy(),
         atol=1e-6,
         rtol=1e-6,
     )
     np.testing.assert_allclose(
-        usd_link.inertial.origin.xyz.array,
-        original_link.inertial.origin.xyz.array,
+        usd_link.inertial.origin.xyz,
+        original_link.inertial.origin.xyz,
         atol=1e-6,
         rtol=1e-6,
     )
     np.testing.assert_allclose(
-        usd_link.spatial_inertia().array,
-        original_link.spatial_inertia().array,
+        usd_link.spatial_inertia(),
+        original_link.spatial_inertia(),
         atol=1e-6,
         rtol=1e-6,
     )

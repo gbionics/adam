@@ -1,624 +1,203 @@
 # Copyright (C) Istituto Italiano di Tecnologia (IIT). All rights reserved.
 
+from __future__ import annotations
+
+from collections.abc import Callable, Sequence
+from functools import partial
+from typing import Any, Final
+
 import casadi as cs
-import numpy as np
 
-from adam.casadi.casadi_like import SpatialMath
-from adam.core import RBDAlgorithms
-from adam.core.constants import Representations
-from adam.model import Model, build_model_factory
-from adam.model.kindyn_mixin import KinDynFactoryMixin
+from adam.casadi.spatial_math import CasadiArray, SpatialMath
+from adam.core.kindyn_base import DEFAULT_GRAVITY, KinDynBase
+from adam.model import ModelFactory, build_model_factory
+
+DEFAULT_F_OPTS: Final = {
+    "jit": False,
+    "jit_options": {"flags": "-Ofast"},
+    "cse": True,
+}
+DEFAULT_TRANSFORM_PIPELINE: Final = [["simplify", "const_folding", "ref_count", "cse"]]
 
 
-class KinDynComputations(KinDynFactoryMixin):
-    """Class that retrieves robot quantities using CasADi for Floating Base systems."""
+class CasadiKinDynBase(KinDynBase[CasadiArray]):
+    """CasADi kinematics and dynamics, evaluated directly or as ``cs.Function``.
+
+    Direct methods accept ``cs.DM``, ``cs.SX``, ``cs.MX`` or NumPy inputs and return native
+    CasADi types. The ``*_fun()`` methods build a ``cs.Function`` on ``symbolic_type``
+    symbols, whose trailing inputs are the ``parameters`` the model depends on.
+    """
+
+    parameters: Sequence[cs.SX | cs.MX] = ()
 
     def __init__(
         self,
-        urdfstring: str,
-        joints_name_list: list = None,
-        root_link: str = None,
-        gravity: np.array = np.array([0.0, 0.0, -9.80665, 0.0, 0.0, 0.0]),
-        f_opts: dict = dict(jit=False, jit_options=dict(flags="-Ofast"), cse=True),
+        factory: ModelFactory,
+        joints_name_list: list[str] | None,
+        root_link: str | None,
+        gravity: Any,
+        f_opts: dict[str, Any] | None,
+        symbolic_type: type[cs.SX] | type[cs.MX],
+        transform: bool | list | None,
     ) -> None:
-        """
-        Args:
-            urdfstring (str): path/string of a URDF or a MuJoCo MjModel.
-                NOTE: The parameter name `urdfstring` is deprecated and will be renamed to `model` in a future release.
-            joints_name_list (list): list of the actuated joints
-            root_link (str, optional): the link to use as the floating base.
-                When ``None`` the link with no parent in the URDF is used.
-        """
-        math = SpatialMath()
-        factory = build_model_factory(description=urdfstring, math=math)
-        model = Model.build(
-            factory=factory,
-            joints_name_list=joints_name_list,
-            root_link=root_link,
+        super().__init__(factory, joints_name_list, root_link, gravity)
+        self.f_opts = DEFAULT_F_OPTS if f_opts is None else f_opts
+        self._symbolic_type = _check_symbolic_type(symbolic_type)
+        self._transform = transform
+
+    def _to_native(self, value: cs.ArrayInterface) -> CasadiArray:
+        return value.to_casadi()
+
+    def _function(
+        self,
+        name: str,
+        method: Callable[..., CasadiArray],
+        inputs: list[str],
+        symbolic_type: type[cs.SX] | type[cs.MX] | None = None,
+    ) -> cs.Function:
+        """Build the ``cs.Function`` evaluating ``method`` on the named inputs."""
+        sym = _check_symbolic_type(symbolic_type or self._symbolic_type)
+        shapes = {"H": (4, 4), "v_b": (6, 1), "v_b_dot": (6, 1)}
+        symbols = [sym.sym(i, *shapes.get(i, (self.NDoF, 1))) for i in inputs]
+        function = cs.Function(
+            name, [*symbols, *self.parameters], [method(*symbols)], self.f_opts
         )
-        self.rbdalgos = RBDAlgorithms(model=model, math=math)
-        self._factory = factory
-        self._joints_name_list = model.actuated_joints
-        self.NDoF = self.rbdalgos.NDoF
-        self.g = gravity
-        self.f_opts = f_opts
-
-    def set_frame_velocity_representation(
-        self, representation: Representations
-    ) -> None:
-        """Sets the representation of the velocity of the frames
-
-        Args:
-            representation (Representations): The representation of the velocity
-        """
-        self.rbdalgos.set_frame_velocity_representation(representation)
+        transform = sym is cs.MX if self._transform is None else self._transform
+        if not transform:
+            return function
+        pipeline = DEFAULT_TRANSFORM_PIPELINE if transform is True else transform
+        return function.transform(pipeline)
 
     def set_root_link(self, root_link: str) -> None:
         """Changes the floating base of the robot model.
 
-        Any ``cs.Function`` objects previously obtained from ``*_fun()`` methods
-        are no longer valid and must be recomputed after calling this.
-
-        Args:
-            root_link (str): name of the link to use as the new floating base.
+        The ``cs.Function`` objects previously obtained from the ``*_fun()`` methods still
+        refer to the old base and must be recomputed.
         """
-        model = Model.build(
-            factory=self._factory,
-            joints_name_list=self._joints_name_list,
-            root_link=root_link,
-        )
-        self.rbdalgos.set_root_link(model)
-        self.NDoF = model.NDoF
+        super().set_root_link(root_link)
 
-    def mass_matrix_fun(self) -> cs.Function:
-        """Returns the Mass Matrix functions computed the CRBA
+    def mass_matrix_fun(self, symbolic_type: type | None = None) -> cs.Function:
+        """Returns the Mass Matrix function ``M(H, s)``."""
+        return self._function("M", self.mass_matrix, ["H", "s"], symbolic_type)
 
-        Returns:
-            M (casADi function): Mass Matrix
-        """
-        base_transform = cs.SX.sym("H", 4, 4)
-        joint_positions = cs.SX.sym("s", self.NDoF)
-        M, _ = self.rbdalgos.crba(base_transform, joint_positions)
-        return cs.Function(
-            "M", [base_transform, joint_positions], [M.array], self.f_opts
+    def centroidal_momentum_matrix_fun(
+        self, symbolic_type: type | None = None
+    ) -> cs.Function:
+        """Returns the Centroidal Momentum Matrix function ``Jcm(H, s)``."""
+        return self._function(
+            "Jcm", self.centroidal_momentum_matrix, ["H", "s"], symbolic_type
         )
 
-    def centroidal_momentum_matrix_fun(self) -> cs.Function:
-        """Returns the Centroidal Momentum Matrix functions computed the CRBA
+    def forward_kinematics_fun(
+        self, frame: str, symbolic_type: type | None = None
+    ) -> cs.Function:
+        """Returns the forward kinematics function of ``frame``, ``H(H, s)``."""
+        method = partial(self.forward_kinematics, frame)
+        return self._function("H", method, ["H", "s"], symbolic_type)
 
-        Returns:
-            Jcc (casADi function): Centroidal Momentum matrix
-        """
-        base_transform = cs.SX.sym("H", 4, 4)
-        joint_positions = cs.SX.sym("s", self.NDoF)
-        _, Jcm = self.rbdalgos.crba(base_transform, joint_positions)
-        return cs.Function(
-            "Jcm", [base_transform, joint_positions], [Jcm.array], self.f_opts
+    def jacobian_fun(
+        self, frame: str, symbolic_type: type | None = None
+    ) -> cs.Function:
+        """Returns the floating-base Jacobian function of ``frame``, ``J_tot(H, s)``."""
+        method = partial(self.jacobian, frame)
+        return self._function("J_tot", method, ["H", "s"], symbolic_type)
+
+    def relative_jacobian_fun(
+        self, frame: str, symbolic_type: type | None = None
+    ) -> cs.Function:
+        """Returns the root-to-frame Jacobian function ``J(s)``."""
+        method = partial(self.relative_jacobian, frame)
+        return self._function("J", method, ["s"], symbolic_type)
+
+    def jacobian_dot_fun(
+        self, frame: str, symbolic_type: type | None = None
+    ) -> cs.Function:
+        """Returns the Jacobian derivative function ``J_dot(H, s, v_b, s_dot)``."""
+        method = partial(self.jacobian_dot, frame)
+        return self._function(
+            "J_dot", method, ["H", "s", "v_b", "s_dot"], symbolic_type
         )
 
-    def forward_kinematics_fun(self, frame: str) -> cs.Function:
-        """Computes the forward kinematics relative to the specified frame
+    def CoM_position_fun(self, symbolic_type: type | None = None) -> cs.Function:
+        """Returns the Center of Mass position function ``CoM_pos(H, s)``."""
+        return self._function("CoM_pos", self.CoM_position, ["H", "s"], symbolic_type)
 
-        Args:
-            frame (str): The frame to which the fk will be computed
+    def CoM_jacobian_fun(self, symbolic_type: type | None = None) -> cs.Function:
+        """Returns the Center of Mass Jacobian function ``J_com(H, s)``."""
+        return self._function("J_com", self.CoM_jacobian, ["H", "s"], symbolic_type)
 
-        Returns:
-            H (casADi function): The fk represented as Homogenous transformation matrix
-        """
-        joint_positions = cs.SX.sym("s", self.NDoF)
-        base_transform = cs.SX.sym("H", 4, 4)
-        H = self.rbdalgos.forward_kinematics(frame, base_transform, joint_positions)
-        return cs.Function(
-            "H", [base_transform, joint_positions], [H.array], self.f_opts
+    def bias_force_fun(self, symbolic_type: type | None = None) -> cs.Function:
+        """Returns the bias force function ``h(H, s, v_b, s_dot)``."""
+        return self._function(
+            "h", self.bias_force, ["H", "s", "v_b", "s_dot"], symbolic_type
         )
 
-    def jacobian_fun(self, frame: str) -> cs.Function:
-        """Returns the Jacobian relative to the specified frame
-
-        Args:
-            frame (str): The frame to which the jacobian will be computed
-
-        Returns:
-            J_tot (casADi function): The Jacobian relative to the frame
-        """
-        joint_positions = cs.SX.sym("s", self.NDoF)
-        base_transform = cs.SX.sym("H", 4, 4)
-        J_tot = self.rbdalgos.jacobian(frame, base_transform, joint_positions)
-        return cs.Function(
-            "J_tot", [base_transform, joint_positions], [J_tot.array], self.f_opts
+    def coriolis_term_fun(self, symbolic_type: type | None = None) -> cs.Function:
+        """Returns the Coriolis term function ``C(H, s, v_b, s_dot)``."""
+        return self._function(
+            "C", self.coriolis_term, ["H", "s", "v_b", "s_dot"], symbolic_type
         )
 
-    def relative_jacobian_fun(self, frame: str) -> cs.Function:
-        """Returns the Jacobian between the root link and a specified frame frames
+    def gravity_term_fun(self, symbolic_type: type | None = None) -> cs.Function:
+        """Returns the gravity term function ``G(H, s)``."""
+        return self._function("G", self.gravity_term, ["H", "s"], symbolic_type)
 
-        Args:
-            frame (str): The tip of the chain
-
-        Returns:
-            J (casADi function): The Jacobian between the root and the frame
-        """
-        joint_positions = cs.SX.sym("s", self.NDoF)
-        J = self.rbdalgos.relative_jacobian(frame, joint_positions)
-        return cs.Function("J", [joint_positions], [J.array], self.f_opts)
-
-    def jacobian_dot_fun(self, frame: str) -> cs.Function:
-        """Returns the Jacobian derivative relative to the specified frame
-
-        Args:
-            frame (str): The frame to which the jacobian will be computed
-
-        Returns:
-            J_dot (casADi function): The Jacobian derivative relative to the frame
-        """
-        base_transform = cs.SX.sym("H", 4, 4)
-        joint_positions = cs.SX.sym("s", self.NDoF)
-        base_velocity = cs.SX.sym("v_b", 6)
-        joint_velocities = cs.SX.sym("s_dot", self.NDoF)
-        J_dot = self.rbdalgos.jacobian_dot(
-            frame, base_transform, joint_positions, base_velocity, joint_velocities
-        )
-        return cs.Function(
-            "J_dot",
-            [base_transform, joint_positions, base_velocity, joint_velocities],
-            [J_dot.array],
-            self.f_opts,
+    def inverse_dynamics_fun(self, symbolic_type: type | None = None) -> cs.Function:
+        """Returns the inverse dynamics ``tau(H, s, v_b, s_dot, v_b_dot, s_ddot)``."""
+        return self._function(
+            "tau",
+            self.inverse_dynamics,
+            ["H", "s", "v_b", "s_dot", "v_b_dot", "s_ddot"],
+            symbolic_type,
         )
 
-    def CoM_position_fun(self) -> cs.Function:
-        """Returns the CoM position
-
-        Returns:
-            CoM (casADi function): The CoM position
-        """
-        joint_positions = cs.SX.sym("s", self.NDoF)
-        base_transform = cs.SX.sym("H", 4, 4)
-        com_pos = self.rbdalgos.CoM_position(base_transform, joint_positions)
-        return cs.Function(
-            "CoM_pos", [base_transform, joint_positions], [com_pos.array], self.f_opts
+    def aba_fun(self, symbolic_type: type | None = None) -> cs.Function:
+        """Returns the forward dynamics function ``qdd(H, s, v_b, s_dot, tau)``."""
+        return self._function(
+            "qdd", self.aba, ["H", "s", "v_b", "s_dot", "tau"], symbolic_type
         )
 
-    def CoM_jacobian_fun(self) -> cs.Function:
-        """Returns the CoM Jacobian
 
-        Returns:
-            J_com (casADi function): The CoM Jacobian
-        """
-        joint_positions = cs.SX.sym("s", self.NDoF)
-        base_transform = cs.SX.sym("H", 4, 4)
-        J_com = self.rbdalgos.CoM_jacobian(base_transform, joint_positions)
-        return cs.Function(
-            "J_com", [base_transform, joint_positions], [J_com.array], self.f_opts
-        )
+class KinDynComputations(CasadiKinDynBase):
+    """Floating-base kinematics and dynamics computations using CasADi."""
 
-    def bias_force_fun(self) -> cs.Function:
-        """Returns the bias force of the floating-base dynamics equation,
-        using a reduced RNEA (no acceleration and external forces)
-
-        Returns:
-            h (casADi function): the bias force
-        """
-        base_transform = cs.SX.sym("H", 4, 4)
-        joint_positions = cs.SX.sym("s", self.NDoF)
-        base_velocity = cs.SX.sym("v_b", 6)
-        joint_velocities = cs.SX.sym("s_dot", self.NDoF)
-        h = self.rbdalgos.rnea(
-            base_transform, joint_positions, base_velocity, joint_velocities, self.g
-        )
-        return cs.Function(
-            "h",
-            [base_transform, joint_positions, base_velocity, joint_velocities],
-            [h.array],
-            self.f_opts,
-        )
-
-    def coriolis_term_fun(self) -> cs.Function:
-        """Returns the coriolis term of the floating-base dynamics equation,
-        using a reduced RNEA (no acceleration and external forces)
-
-        Returns:
-            C (casADi function): the Coriolis term
-        """
-        base_transform = cs.SX.sym("H", 4, 4)
-        joint_positions = cs.SX.sym("s", self.NDoF)
-        base_velocity = cs.SX.sym("v_b", 6)
-        joint_velocities = cs.SX.sym("s_dot", self.NDoF)
-        # set in the bias force computation the gravity term to zero
-        C = self.rbdalgos.rnea(
-            base_transform,
-            joint_positions,
-            base_velocity,
-            joint_velocities,
-            np.zeros(6),
-        )
-        return cs.Function(
-            "C",
-            [base_transform, joint_positions, base_velocity, joint_velocities],
-            [C.array],
-            self.f_opts,
-        )
-
-    def gravity_term_fun(self) -> cs.Function:
-        """Returns the gravity term of the floating-base dynamics equation,
-        using a reduced RNEA (no acceleration and external forces)
-
-        Returns:
-            G (casADi function): the gravity term
-        """
-        base_transform = cs.SX.sym("H", 4, 4)
-        joint_positions = cs.SX.sym("s", self.NDoF)
-        # set in the bias force computation the velocity to zero
-        G = self.rbdalgos.rnea(
-            base_transform, joint_positions, np.zeros(6), np.zeros(self.NDoF), self.g
-        )
-        return cs.Function(
-            "G", [base_transform, joint_positions], [G.array], self.f_opts
-        )
-
-    def get_total_mass(self) -> float:
-        """Returns the total mass of the robot
-
-        Returns:
-            mass: The total mass
-        """
-        return self.rbdalgos.get_total_mass()
-
-    def mass_matrix(self, base_transform: cs.SX, joint_positions: cs.SX):
-        """Returns the Mass Matrix functions computed the CRBA
-
-        Args:
-            base_transform (cs.SX): The homogenous transform from base to world frame
-            joint_positions (cs.SX): The joints position
-
-        Returns:
-            M (cs.SX): Mass Matrix
-        """
-        if isinstance(base_transform, cs.MX) and isinstance(joint_positions, cs.MX):
-            raise ValueError(
-                "You are using casadi MX. Please use the function KinDynComputations.mass_matrix_fun()"
-            )
-
-        M, _ = self.rbdalgos.crba(base_transform, joint_positions)
-        return M.array
-
-    def centroidal_momentum_matrix(self, base_transform: cs.SX, joint_positions: cs.SX):
-        """Returns the Centroidal Momentum Matrix functions computed the CRBA
-
-        Args:
-            base_transform (cs.SX): The homogenous transform from base to world frame
-            joint_positions (cs.SX): The joints position
-
-        Returns:
-            Jcc (cs.SX): Centroidal Momentum matrix
-        """
-        if isinstance(base_transform, cs.MX) and isinstance(joint_positions, cs.MX):
-            raise ValueError(
-                "You are using casadi MX. Please use the function KinDynComputations.centroidal_momentum_matrix_fun()"
-            )
-
-        _, Jcm = self.rbdalgos.crba(base_transform, joint_positions)
-        return Jcm.array
-
-    def relative_jacobian(self, frame: str, joint_positions: cs.SX):
-        """Returns the Jacobian between the root link and a specified frame frames
-
-        Args:
-            frame (str): The tip of the chain
-            joint_positions (cs.SX): The joints position
-
-        Returns:
-            J (cs.SX): The Jacobian between the root and the frame
-        """
-        if isinstance(joint_positions, cs.MX):
-            raise ValueError(
-                "You are using casadi MX. Please use the function KinDynComputations.relative_jacobian_fun()"
-            )
-
-        return self.rbdalgos.relative_jacobian(frame, joint_positions).array
-
-    def jacobian_dot(
+    def __init__(
         self,
-        frame: str,
-        base_transform: cs.SX,
-        joint_positions: cs.SX,
-        base_velocity: cs.SX,
-        joint_velocities: cs.SX,
-    ) -> cs.SX:
-        """Returns the Jacobian derivative relative to the specified frame
-
+        urdfstring: Any,
+        joints_name_list: list[str] | None = None,
+        root_link: str | None = None,
+        gravity: Any = DEFAULT_GRAVITY,
+        f_opts: dict[str, Any] | None = None,
+        symbolic_type: type[cs.SX] | type[cs.MX] = cs.SX,
+        transform: bool | list | None = None,
+    ) -> None:
+        """
         Args:
-            frame (str): The frame to which the jacobian will be computed
-            base_transform (cs.SX): The homogenous transform from base to world frame
-            joint_positions (cs.SX): The joints position
-            base_velocity (cs.SX): The base velocity
-            joint_velocities (cs.SX): The joint velocities
-
-        Returns:
-            Jdot (cs.SX): The Jacobian derivative relative to the frame
+            urdfstring (Any): Path/string of a URDF, a MuJoCo MjModel, or a USD description.
+            joints_name_list (list[str] | None, optional): Actuated joints. Defaults to all
+                the non-fixed joints.
+            root_link (str | None, optional): Link to use as floating base. Defaults to the
+                link without a parent.
+            gravity (Any, optional): 6D gravity vector.
+            f_opts (dict[str, Any] | None, optional): Options of the ``cs.Function`` objects.
+            symbolic_type (type, optional): Symbols used to build them: ``cs.SX`` or ``cs.MX``.
+            transform (bool | list | None, optional): ``Function.transform`` pipeline applied
+                to them. ``True`` selects the default one, ``None`` only for ``cs.MX``.
         """
-        if (
-            isinstance(base_transform, cs.MX)
-            and isinstance(joint_positions, cs.MX)
-            and isinstance(base_velocity, cs.MX)
-            and isinstance(joint_velocities, cs.MX)
-        ):
-            raise ValueError(
-                "You are using casadi MX. Please use the function KinDynComputations.jacobian_dot_fun()"
-            )
-        return self.rbdalgos.jacobian_dot(
-            frame, base_transform, joint_positions, base_velocity, joint_velocities
-        ).array
-
-    def forward_kinematics(
-        self,
-        frame: str,
-        base_transform: cs.SX,
-        joint_positions: cs.SX,
-    ):
-        """Computes the forward kinematics relative to the specified frame
-
-        Args:
-            frame (str): The frame to which the fk will be computed
-            base_transform (cs.SX): The homogenous transform from base to world frame
-            joint_positions (cs.SX): The joints position
-
-        Returns:
-            H (cs.SX): The fk represented as Homogenous transformation matrix
-        """
-        if isinstance(base_transform, cs.MX) and isinstance(joint_positions, cs.MX):
-            raise ValueError(
-                "You are using casadi MX. Please use the function KinDynComputations.forward_kinematics_fun()"
-            )
-
-        return self.rbdalgos.forward_kinematics(
-            frame, base_transform, joint_positions
-        ).array
-
-    def link_poses(
-        self,
-        base_transform: cs.SX,
-        joint_positions: cs.SX,
-    ) -> dict[str, cs.SX]:
-        """Return root-to-link transforms for the whole model.
-
-        Args:
-            base_transform (cs.SX): Homogenous transform from base to world
-            joint_positions (cs.SX): The joints position
-
-        Returns:
-            dict[str, cs.SX]: Link poses as homogenous transformation matrices
-        """
-        if isinstance(base_transform, cs.MX) and isinstance(joint_positions, cs.MX):
-            raise ValueError(
-                "You are using casadi MX. Please use SX inputs for link_poses()."
-            )
-
-        return {
-            name: transform.array
-            for name, transform in self.rbdalgos.link_poses(
-                base_transform,
-                joint_positions,
-            ).items()
-        }
-
-    def jacobian(self, frame: str, base_transform, joint_positions):
-        """Returns the Jacobian relative to the specified frame
-
-        Args:
-            base_transform (cs.SX): The homogenous transform from base to world frame
-            s (cs.SX): The joints position
-            frame (str): The frame to which the jacobian will be computed
-
-        Returns:
-            J_tot (cs.SX): The Jacobian relative to the frame
-        """
-        if isinstance(base_transform, cs.MX) and isinstance(joint_positions, cs.MX):
-            raise ValueError(
-                "You are using casadi MX. Please use the function KinDynComputations.jacobian_fun()"
-            )
-
-        return self.rbdalgos.jacobian(frame, base_transform, joint_positions).array
-
-    def bias_force(
-        self,
-        base_transform: cs.SX,
-        joint_positions: cs.SX,
-        base_velocity: cs.SX,
-        joint_velocities: cs.SX,
-    ) -> cs.SX:
-        """Returns the bias force of the floating-base dynamics equation,
-        using a reduced RNEA (no acceleration and external forces)
-
-        Args:
-            base_transform (cs.SX): The homogenous transform from base to world frame
-            joint_positions (cs.SX): The joints position
-            base_velocity (cs.SX): The base velocity
-            joint_velocities (cs.SX): The joints velocity
-
-        Returns:
-            h (cs.SX): the bias force
-        """
-        if (
-            isinstance(base_transform, cs.MX)
-            and isinstance(joint_positions, cs.MX)
-            and isinstance(base_velocity, cs.MX)
-            and isinstance(joint_velocities, cs.MX)
-        ):
-            raise ValueError(
-                "You are using casadi MX. Please use the function KinDynComputations.bias_force_fun()"
-            )
-
-        return self.rbdalgos.rnea(
-            base_transform, joint_positions, base_velocity, joint_velocities, self.g
-        ).array
-
-    def coriolis_term(
-        self,
-        base_transform: cs.SX,
-        joint_positions: cs.SX,
-        base_velocity: cs.SX,
-        joint_velocities: cs.SX,
-    ) -> cs.SX:
-        """Returns the coriolis term of the floating-base dynamics equation,
-        using a reduced RNEA (no acceleration and external forces)
-
-        Args:
-            base_transform (cs.SX): The homogenous transform from base to world frame
-            joint_positions (cs.SX): The joints position
-            base_velocity (cs.SX): The base velocity
-            joint_velocities (cs.SX): The joints velocity
-
-        Returns:
-            C (cs.SX): the Coriolis term
-        """
-        if (
-            isinstance(base_transform, cs.MX)
-            and isinstance(joint_positions, cs.MX)
-            and isinstance(base_velocity, cs.MX)
-            and isinstance(joint_velocities, cs.MX)
-        ):
-            raise ValueError(
-                "You are using casadi MX. Please use the function KinDynComputations.coriolis_term_fun()"
-            )
-
-        return self.rbdalgos.rnea(
-            base_transform,
-            joint_positions,
-            base_velocity,
-            joint_velocities,
-            np.zeros(6),
-        ).array
-
-    def gravity_term(self, base_transform: cs.SX, joint_positions: cs.SX) -> cs.SX:
-        """Returns the gravity term of the floating-base dynamics equation,
-        using a reduced RNEA (no acceleration and external forces)
-
-        Args:
-            base_transform (cs.SX): The homogenous transform from base to world frame
-            joint_positions (cs.SX): The joints position
-
-        Returns:
-            G (cs.SX): the gravity term
-        """
-        if isinstance(base_transform, cs.MX) and isinstance(joint_positions, cs.MX):
-            raise ValueError(
-                "You are using casadi MX. Please use the function KinDynComputations.gravity_term_fun()"
-            )
-
-        return self.rbdalgos.rnea(
-            base_transform,
-            joint_positions,
-            np.zeros(6),
-            np.zeros(self.NDoF),
-            self.g,
-        ).array
-
-    def aba(
-        self,
-        base_transform: cs.SX,
-        joint_positions: cs.SX,
-        base_velocity: cs.SX,
-        joint_velocities: cs.SX,
-        joint_torques: cs.SX,
-        external_wrenches: dict[str, cs.SX] | None = None,
-    ) -> cs.SX:
-        """Featherstone Articulated-Body Algorithm (floating base, O(n)).
-
-        Args:
-            base_transform (cs.SX): The homogenous transform from base to world frame
-            joint_positions (cs.SX): The joints position
-            base_velocity (cs.SX): The base velocity
-            joint_velocities (cs.SX): The joint velocities
-            joint_torques (cs.SX): The joint torques
-            external_wrenches (dict[str, cs.SX], optional): External wrenches applied to the robot. Defaults to None.
-
-        Returns:
-            cs.SX: The base acceleration and the joint accelerations
-        """
-        if (
-            isinstance(base_transform, cs.MX)
-            and isinstance(joint_positions, cs.MX)
-            and isinstance(base_velocity, cs.MX)
-            and isinstance(joint_velocities, cs.MX)
-            and isinstance(joint_torques, cs.MX)
-        ):
-            raise ValueError(
-                "You are using casadi MX. Please use the function KinDynComputations.aba_fun()"
-            )
-
-        return self.rbdalgos.aba(
-            base_transform,
-            joint_positions,
-            base_velocity,
-            joint_velocities,
-            joint_torques,
-            self.g,
-            external_wrenches,
-        ).array
-
-    def aba_fun(self) -> cs.Function:
-        """Returns the Articulated Body Algorithm function for forward dynamics
-
-        Returns:
-            qdd (casADi function): The joint accelerations and base acceleration
-        """
-        base_transform = cs.SX.sym("H", 4, 4)
-        joint_positions = cs.SX.sym("s", self.NDoF)
-        base_velocity = cs.SX.sym("v_b", 6)
-        joint_velocities = cs.SX.sym("s_dot", self.NDoF)
-        joint_torques = cs.SX.sym("tau", self.NDoF)
-
-        qdd = self.rbdalgos.aba(
-            base_transform,
-            joint_positions,
-            base_velocity,
-            joint_velocities,
-            joint_torques,
-            self.g,
-            None,  # external_wrenches not supported in symbolic form
-        )
-        return cs.Function(
-            "qdd",
-            [
-                base_transform,
-                joint_positions,
-                base_velocity,
-                joint_velocities,
-                joint_torques,
-            ],
-            [qdd.array],
-            self.f_opts,
+        super().__init__(
+            build_model_factory(urdfstring, SpatialMath()),
+            joints_name_list,
+            root_link,
+            gravity,
+            f_opts,
+            symbolic_type,
+            transform,
         )
 
-    def CoM_position(self, base_transform: cs.SX, joint_positions: cs.SX) -> cs.SX:
-        """Returns the CoM position
 
-        Args:
-            base_transform (cs.SX): The homogenous transform from base to world frame
-            joint_positions (cs.SX): The joints position
-
-        Returns:
-            CoM (cs.SX): The CoM position
-        """
-        if isinstance(base_transform, cs.MX) and isinstance(joint_positions, cs.MX):
-            raise ValueError(
-                "You are using casadi MX. Please use the function KinDynComputations.CoM_position_fun()"
-            )
-
-        return self.rbdalgos.CoM_position(base_transform, joint_positions).array
-
-    def CoM_jacobian(self, base_transform: cs.SX, joint_positions: cs.SX) -> cs.SX:
-        """Returns the CoM Jacobian
-
-        Args:
-            base_transform (cs.SX): The homogenous transform from base to world frame
-            joint_positions (cs.SX): The joints position
-
-        Returns:
-            J_com (cs.SX): The CoM Jacobian
-        """
-        if isinstance(base_transform, cs.MX) and isinstance(joint_positions, cs.MX):
-            raise ValueError(
-                "You are using casadi MX. Please use the function KinDynComputations.CoM_jacobian_fun()"
-            )
-
-        return self.rbdalgos.CoM_jacobian(base_transform, joint_positions).array
+def _check_symbolic_type(symbolic_type: type) -> type[cs.SX] | type[cs.MX]:
+    if symbolic_type not in (cs.SX, cs.MX):
+        raise ValueError(
+            f"symbolic_type must be casadi.SX or casadi.MX, got {symbolic_type!r}"
+        )
+    return symbolic_type

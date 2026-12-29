@@ -99,6 +99,8 @@ def compute_idyntree_batch_reference(robot_cfg, state, batch_size, operation_nam
             references.append(idyn_values.gravity_term)
         elif operation_name == "coriolis_term":
             references.append(idyn_values.coriolis_term)
+        elif operation_name == "inverse_dynamics":
+            references.append(idyn_values.inverse_dynamics)
         else:
             raise ValueError(f"Unknown operation: {operation_name}")
 
@@ -620,6 +622,22 @@ def test_gravity_term(setup_test):
 
     # Verify batch variation
     assert not jnp.allclose(adam_gravity[0], adam_gravity[1], atol=1e-6)
+
+
+def test_inverse_dynamics(setup_test):
+    adam_kin_dyn, robot_cfg, state, batch_size = setup_test
+    adam_forces = adam_kin_dyn.inverse_dynamics(
+        state.H,
+        state.joints_pos,
+        state.base_vel,
+        state.joints_vel,
+        state.base_vel,
+        state.joints_vel,
+    )
+    idyn_forces = compute_idyntree_batch_reference(
+        robot_cfg, state, batch_size, "inverse_dynamics"
+    )
+    np.testing.assert_allclose(np.array(adam_forces), idyn_forces, atol=1e-4)
 
 
 def test_aba(setup_test):

@@ -1,18 +1,21 @@
 import casadi as cs
 import numpy as np
 import pytest
-from conftest import RobotCfg, State, compute_idyntree_values
+from conftest import RobotCfg, State, compute_idyntree_values, two_link_urdf
 
 from adam.casadi import KinDynComputations
 from adam.model.conversions.idyntree import to_idyntree_model
+from adam.numpy import KinDynComputations as NumpyKinDyn
 
 
 @pytest.fixture(scope="module")
 def setup_test(tests_setup) -> KinDynComputations | RobotCfg | State:
     robot_cfg, state = tests_setup
-    if robot_cfg.root_link is not None:
-        pytest.skip("root link parametrization tested in numpy and casadi only")
-    adam_kin_dyn = KinDynComputations(robot_cfg.model_path, robot_cfg.joints_name_list)
+    adam_kin_dyn = KinDynComputations(
+        robot_cfg.model_path,
+        robot_cfg.joints_name_list,
+        root_link=robot_cfg.root_link,
+    )
     adam_kin_dyn.set_frame_velocity_representation(robot_cfg.velocity_representation)
     robot_cfg.kin_dyn.loadRobotModel(to_idyntree_model(adam_kin_dyn.rbdalgos.model))
     idyn_function_values = compute_idyntree_values(robot_cfg.kin_dyn, state)
@@ -226,3 +229,47 @@ def test_aba(setup_test):
     )
     residual_fun = (M @ adam_qdd_fun + h - full_tau).full().flatten()
     assert residual_fun == pytest.approx(0.0, abs=1e-4)
+
+
+def test_to_idyntree_joint_rejects_unsupported_type():
+    from types import SimpleNamespace
+
+    from adam.model.conversions.idyntree import to_idyntree_joint
+
+    joint = SimpleNamespace(
+        name="ball",
+        parent="base",
+        child="child",
+        type="spherical",
+        axis=np.array([0.0, 0.0, 1.0]),
+        origin=SimpleNamespace(xyz=np.zeros(3), rpy=np.zeros(3)),
+        limit=None,
+    )
+    with pytest.raises(NotImplementedError, match="spherical"):
+        to_idyntree_joint(joint, 0, 1)
+
+
+def test_to_idyntree_solid_shape_preserves_material_color():
+    from adam.model.abc_factories import Pose
+    from adam.model.conversions.idyntree import to_idyntree_solid_shape
+    from adam.model.visuals import BoxVisualGeometry, Visual, VisualMaterial
+    from adam.numpy.spatial_math import SpatialMath
+
+    math = SpatialMath()
+    visual = Visual(
+        name="colored_box",
+        origin=Pose.build([0.0, 0.0, 0.0], [0.0, 0.0, 0.0], math),
+        geometry=BoxVisualGeometry(size=(0.1, 0.2, 0.3)),
+        material=VisualMaterial(rgba=(1.0, 0.25, 0.5, 0.75)),
+    )
+    shape = to_idyntree_solid_shape(visual)
+    assert shape.isMaterialSet()
+    color = shape.getMaterial().color()
+    assert [color[i] for i in range(4)] == pytest.approx([1.0, 0.25, 0.5, 0.75])
+
+
+def test_idyntree_conversion_enables_the_limits():
+    model = to_idyntree_model(NumpyKinDyn(two_link_urdf()).model)
+    joint = model.getJoint(0)
+    assert joint.hasPosLimits()
+    assert (joint.getMinPosLimit(0), joint.getMaxPosLimit(0)) == (-1, 2)

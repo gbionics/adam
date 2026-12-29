@@ -65,6 +65,12 @@ JAX: Loss of Precision
     from jax import config
     config.update("jax_enable_x64", True)
 
+If you need 32-bit floats on a GPU, ask at least for accurate matrix products, which JAX reduces to about three digits on recent NVIDIA GPUs:
+
+.. code-block:: python
+
+    config.update("jax_default_matmul_precision", "highest")
+
 
 PyTorch: Device or Dtype Mismatch
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^

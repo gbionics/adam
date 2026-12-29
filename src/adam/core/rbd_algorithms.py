@@ -1,1342 +1,741 @@
 # Copyright (C) Istituto Italiano di Tecnologia (IIT). All rights reserved.
 
-from dataclasses import dataclass
+from __future__ import annotations
 
-import numpy.typing as npt
+from collections.abc import Callable, Iterator
+from typing import Any, Generic
 
+from adam.core.array_ops import ArrayT
 from adam.core.constants import Representations
-from adam.core.spatial_math import ArrayLike, SpatialMath
-from adam.model import Model, Node, Joint
+from adam.core.spatial_math import SpatialMath
+from adam.model import Model
 
 
-@dataclass(frozen=True, slots=True)
-class ChainTraversal:
-    """Homogeneous transforms accumulated along a root->frame chain."""
+class RBDAlgorithms(Generic[ArrayT]):
+    r"""Rigid-body algorithms for floating-base systems (Featherstone, 2008).
 
-    joints: tuple[Joint, ...]
-    root_to_joint: tuple[ArrayLike, ...]
-    root_to_target: ArrayLike
+    The algorithms run on ``model.bodies``: body 0 is the floating base and every other
+    body is moved by exactly one actuated joint. Frame quantities are expressed in the
+    active velocity representation ``C``; ``B`` denotes the base and ``L`` the target
+    frame. All inputs accept leading batch dimensions on the backends supporting them.
 
+    The generalized velocity is :math:`\nu = (v_B, \dot{s})` and the equations of motion are
 
-class RBDAlgorithms:
-    """This is a small class that implements Rigid body algorithms retrieving robot quantities, for Floating Base systems - as humanoid robots."""
+    .. math::
 
-    def __init__(self, model: Model, math: SpatialMath) -> None:
-        """
+        M(q) \dot{\nu} + C(q, \nu) \nu + g(q)
+            = \begin{bmatrix} 0 \\ \tau \end{bmatrix} + \sum_k J_k^\top f_k
+
+    In the formulas :math:`p(i)` is the parent of body :math:`i`, :math:`S_i` the motion subspace
+    of its joint, :math:`{}^A X_B` the motion transform from :math:`B` to :math:`A` coordinates,
+    :math:`X_i = {}^i X_{p(i)}` and :math:`I_i` the spatial inertia.
+    """
+
+    def __init__(self, model: Model, math: SpatialMath[ArrayT]) -> None:
+        """Initialize the algorithms for a robot model and a math backend.
+
         Args:
-            model (Model): the adam.model representing the robot
-            math (SpatialMath): the spatial math.
+            model (Model): Kinematic and dynamic model of the robot.
+            math (SpatialMath[ArrayT]): Spatial algebra of the backend.
         """
-
         self.model = model
-        self.NDoF = model.NDoF
-        self.root_link = self.model.tree.root
         self.math = math
-        self.frame_velocity_representation = (
-            Representations.MIXED_REPRESENTATION
-        )  # default
-        # Cache root quantities that are reused at every call
-        self._root_spatial_transform = self.math.spatial_transform(
-            self.math.factory.eye(3),
-            self.math.factory.zeros((3, 1)),
-        )
-        self._root_motion_subspace = self.math.factory.eye(6)
-        self._prepare_tree_cache()
+        self.set_frame_velocity_representation(Representations.MIXED_REPRESENTATION)
 
-    def set_frame_velocity_representation(self, representation: Representations):
-        """Sets the frame velocity representation
+    @property
+    def NDoF(self) -> int:
+        """Number of actuated joints."""
+        return self.model.NDoF
 
-        Args:
-            representation (str): The representation of the frame velocity
-        """
-        self.frame_velocity_representation = representation
+    @property
+    def frame_velocity_representation(self) -> Representations:
+        """Active velocity representation (body-fixed, mixed or inertial-fixed)."""
+        return Representations(self._representation)
 
-    def crba(self, base_transform: npt.ArrayLike, joint_positions: npt.ArrayLike):
-        """
-        Batched Composite Rigid Body Algorithm (CRBA) + Orin's Centroidal Momentum Matrix.
+    def set_frame_velocity_representation(
+        self, representation: Representations
+    ) -> None:
+        """Set the velocity representation used by the subsequent calls.
 
         Args:
-            base_transform (npt.ArrayLike): The homogenous transform from base to world frame
-            joint_positions (npt.ArrayLike): The joints position
+            representation (Representations): Velocity representation to use.
 
-        Returns:
-            M, Jcm (npt.ArrayLike, npt.ArrayLike): The mass matrix and the centroidal momentum matrix
+        Raises:
+            ValueError: If ``representation`` is not a valid :class:`Representations` value.
         """
-        base_transform, joint_positions = self._convert_to_arraylike(
-            base_transform, joint_positions
-        )
+        # A plain int makes TorchDynamo recompile when the representation changes.
+        self._representation = Representations(representation).value
 
+    def _adjoints(self) -> tuple[Callable, Callable, Callable]:
+        """``(X, X_dot, X_inverse)`` mapping body-fixed twists to the representation."""
         math = self.math
-        n = self.NDoF
-        node_count = self._node_count
-        node_indices = self._node_indices
-        rev_indices = self._rev_node_indices
-        parent_indices = self._parent_indices
-        joint_indices = self._joint_indices_per_node
-        motion_subspaces = self._motion_subspaces
-        inertias = self._spatial_inertias
-        joints = self._joints_per_node
-        root_idx = self._root_index
-        joint_to_node = self._joint_index_to_node
-
-        if len(joint_positions.shape) >= 2:
-            batch_shape = joint_positions.shape[:-1]
-        elif base_transform.ndim > 2:
-            batch_shape = base_transform.shape[:-2]
-        else:
-            batch_shape = ()
-
-        if joint_positions.shape[-1] > 0:
-            zero_q = math.zeros_like(joint_positions[..., 0])
-        else:
-            zero_q = math.zeros_like(base_transform[..., 0, 0])
-
-        def tile_batch(arr):
-            if not batch_shape:
-                return arr
-            reps = batch_shape + (1,) * len(arr.shape)
-            return math.tile(arr, reps)
-
-        Xup = [None] * node_count
-        Phi = [None] * node_count
-        Ic = [None] * node_count
-
-        for idx in node_indices:
-            Ic[idx] = tile_batch(inertias[idx])
-            if idx == root_idx:
-                Xup[idx] = tile_batch(self._root_spatial_transform)
-                Phi[idx] = tile_batch(self._root_motion_subspace)
-            else:
-                joint = joints[idx]
-                joint_idx = joint_indices[idx]
-                q_i = (
-                    joint_positions[..., joint_idx] if joint_idx is not None else zero_q
+        match self.frame_velocity_representation:
+            case Representations.BODY_FIXED_REPRESENTATION:
+                return (
+                    math.adjoint_body,
+                    math.adjoint_body_derivative,
+                    math.adjoint_body,
                 )
-                X_current = (
-                    joint.spatial_transform(q=q_i)
-                    if joint is not None
-                    else self._root_spatial_transform
+            case Representations.MIXED_REPRESENTATION:
+                return (
+                    math.adjoint_mixed,
+                    math.adjoint_mixed_derivative,
+                    math.adjoint_mixed_inverse,
                 )
-                Xup[idx] = X_current
-                Phi[idx] = tile_batch(motion_subspaces[idx])
+            case Representations.INERTIAL_FIXED_REPRESENTATION:
+                return math.adjoint, math.adjoint_derivative, math.adjoint_inverse
 
-        Xup_T = [math.swapaxes(Xup[i], -2, -1) for i in range(node_count)]
-        Ic_comp = Ic[:]
-
-        for idx in rev_indices:
-            parent = parent_indices[idx]
-            if parent >= 0:
-                Ic_comp[parent] = Ic_comp[parent] + math.mtimes(
-                    math.mtimes(Xup_T[idx], Ic_comp[idx]),
-                    Xup[idx],
-                )
-
-        def block_index(node_idx: int) -> int | None:
-            if node_idx == root_idx:
-                return 0
-            joint_idx = joint_indices[node_idx]
-            if joint_idx is None:
-                return None
-            return 1 + int(joint_idx)
-
-        sizes = [6] + [1] * n
-        blocks: list[list[npt.ArrayLike | None]] = [
-            [None for _ in range(n + 1)] for _ in range(n + 1)
+    def _joint_transforms(self, q: ArrayT) -> list[ArrayT]:
+        """Motion transforms from the parent of each body to the body (identity for the base)."""
+        return [self.math.eye6] + [
+            body.joint.spatial_transform(self.math.item(q, body.joint.idx))
+            for body in self.model.bodies[1:]
         ]
 
-        for idx in rev_indices:
-            Phi_i = Phi[idx]
-            Phi_T = math.swapaxes(Phi_i, -2, -1)
-            F = math.mtimes(Ic_comp[idx], Phi_i)
-            ri = block_index(idx)
-
-            if idx == root_idx:
-                blocks[0][0] = math.mtimes(Phi_T, F)
-                continue
-
-            if ri is not None:
-                blocks[ri][ri] = math.mtimes(Phi_T, F)
-
-            current = idx
-            F_path = F
-            while current != root_idx:
-                parent = parent_indices[current]
-                F_path = math.mtimes(Xup_T[current], F_path)
-                rj = block_index(parent)
-                if rj is None:
-                    current = parent
-                    continue
-                Bij = math.mtimes(math.swapaxes(F_path, -2, -1), Phi[parent])
-                if ri is None:
-                    current = parent
-                    continue
-                blocks[ri][rj] = Bij
-                blocks[rj][ri] = math.swapaxes(Bij, -2, -1)
-                current = parent
-
-        row_tensors = []
-        for r in range(n + 1):
-            row_blocks = []
-            for c in range(n + 1):
-                block = blocks[r][c]
-                if block is None:
-                    block = math.factory.zeros(batch_shape + (sizes[r], sizes[c]))
-                row_blocks.append(block)
-            row_tensors.append(math.concatenate(row_blocks, axis=-1))
-        M = math.concatenate(row_tensors, axis=-2)
-
-        A = math.swapaxes(M[..., :3, 3:6], -2, -1) / M[..., 0, 0][..., None, None]
-        I3 = math.factory.eye(batch_shape + (3,))
-        Z3 = math.factory.zeros(batch_shape + (3, 3))
-        top = math.concatenate([I3, A], axis=-1)
-        bot = math.concatenate([Z3, I3], axis=-1)
-        O_X_G = math.concatenate([top, bot], axis=-2)
-
-        X_G = [None] * node_count
-        for idx in node_indices:
-            if idx == root_idx:
-                X_G[idx] = O_X_G
-            else:
-                parent = parent_indices[idx]
-                X_G[idx] = math.mtimes(Xup[idx], X_G[parent])
-
-        J_base = math.mtimes(
-            math.swapaxes(X_G[root_idx], -2, -1),
-            math.mtimes(Ic_comp[root_idx], Phi[root_idx]),
-        )
-
-        zero_col = math.factory.zeros(batch_shape + (6, 1))
-        joint_cols = []
-        for jidx in range(n):
-            node_idx = joint_to_node.get(jidx)
-            if node_idx is not None:
-                col = math.mtimes(
-                    math.swapaxes(X_G[node_idx], -2, -1),
-                    math.mtimes(Ic_comp[node_idx], Phi[node_idx]),
-                )
-            else:
-                col = zero_col
-            joint_cols.append(col)
-
-        Jcm = math.concatenate([J_base] + joint_cols, axis=-1)
-
-        if (
-            self.frame_velocity_representation
-            == Representations.BODY_FIXED_REPRESENTATION
-        ):
-            return M, Jcm
-
-        if self.frame_velocity_representation == Representations.MIXED_REPRESENTATION:
-            Xm = math.adjoint_mixed_inverse(base_transform)
-            In = math.factory.eye(batch_shape + (n,))
-            Z6n = math.factory.zeros(batch_shape + (6, n))
-            Zn6 = math.factory.zeros(batch_shape + (n, 6))
-
-            top = math.concatenate([Xm, Z6n], axis=-1)
-            bot = math.concatenate([Zn6, In], axis=-1)
-            X_to_mixed = math.concatenate([top, bot], axis=-2)
-
-            M_mixed = math.mtimes(
-                math.swapaxes(X_to_mixed, -2, -1), math.mtimes(M, X_to_mixed)
-            )
-            Jcm_mixed = math.mtimes(
-                math.swapaxes(Xm, -2, -1), math.mtimes(Jcm, X_to_mixed)
-            )
-            return M_mixed, Jcm_mixed
-
-        if (
-            self.frame_velocity_representation
-            == Representations.INERTIAL_FIXED_REPRESENTATION
-        ):
-            Xi = math.adjoint_inverse(base_transform)
-            In = math.factory.eye(batch_shape + (n,))
-            Z6n = math.factory.zeros(batch_shape + (6, n))
-            Zn6 = math.factory.zeros(batch_shape + (n, 6))
-
-            top = math.concatenate([Xi, Z6n], axis=-1)
-            bot = math.concatenate([Zn6, In], axis=-1)
-            X_to_inertial = math.concatenate([top, bot], axis=-2)
-
-            M_inertial = math.mtimes(
-                math.swapaxes(X_to_inertial, -2, -1), math.mtimes(M, X_to_inertial)
-            )
-            Xm = math.adjoint_mixed_inverse(base_transform)  # rotation-only, for cmm
-            wrench_transform = math.swapaxes(Xm, -2, -1)
-            Jcm_inertial = math.mtimes(
-                wrench_transform, math.mtimes(Jcm, X_to_inertial)
-            )
-            return M_inertial, Jcm_inertial
-
-        raise ValueError(
-            f"Unknown frame velocity representation: {self.frame_velocity_representation}"
-        )
+    # --- Kinematics ---
 
     def forward_kinematics(
-        self, frame, base_transform: npt.ArrayLike, joint_positions: npt.ArrayLike
-    ) -> npt.ArrayLike:
-        """Computes the forward kinematics relative to the specified `frame`.
+        self, frame: str, base_transform: Any, joint_positions: Any
+    ) -> ArrayT:
+        r"""Compute the homogeneous transform from ``frame`` to world.
+
+        .. math::
+
+            {}^W H_F = {}^W H_B \Big( \prod_i {}^{p(i)} H_i(s_i) \Big) \, {}^b H_F
+
+        where :math:`i` runs over the bodies from the base to :math:`b`, the body holding the frame.
 
         Args:
-            frame (str): The frame to which the fk will be computed
-            base_transform (npt.ArrayLike): The homogenous transform from base to world frame
-            joint_positions (npt.ArrayLike): The joints position
+            frame (str): Name of the target link or frame.
+            base_transform: Homogeneous transform(s) from base to world frame of shape
+                ``(..., 4, 4)``.
+            joint_positions: Joint position vector(s) of shape ``(..., NDoF)``.
 
         Returns:
-            I_H_L (npt.ArrayLike): The fk represented as Homogenous transformation matrix
+            ArrayT: Homogeneous transform(s) of shape ``(..., 4, 4)``.
+
+        Raises:
+            ValueError: If ``frame`` is not in the robot model.
         """
-        base_transform, joint_positions = self._convert_to_arraylike(
-            base_transform, joint_positions
-        )
-        return self._compute_chain_homogeneous_traversal(
-            frame=frame,
-            base_transform=base_transform,
-            joint_positions=joint_positions,
-        ).root_to_target
+        q = self.math.as_vector(joint_positions)
+        body_index, H = self.model.attachment(frame)
+        # The batch comes from q, also when no joint moves the frame.
+        H = self.math.broadcast_to(H, q.shape[:-1] + (4, 4))
+        for body in self.model.path_to_base(body_index):
+            H = body.joint.homogeneous(self.math.item(q, body.joint.idx)) @ H
+        return self.math.asarray(base_transform) @ H
 
     def link_poses(
-        self, base_transform: npt.ArrayLike, joint_positions: npt.ArrayLike
-    ) -> dict[str, npt.ArrayLike]:
-        """Computes the forward kinematics for every link in one tree traversal.
+        self, base_transform: Any, joint_positions: Any
+    ) -> dict[str, ArrayT]:
+        """Compute the homogeneous transforms from every link to world.
+
+        Frames are not included: see :meth:`forward_kinematics`.
 
         Args:
-            base_transform (npt.ArrayLike): The homogenous transform from base to world frame
-            joint_positions (npt.ArrayLike): The joints position
+            base_transform: Homogeneous transform(s) from base to world frame of shape
+                ``(..., 4, 4)``.
+            joint_positions: Joint position vector(s) of shape ``(..., NDoF)``.
 
         Returns:
-            dict[str, npt.ArrayLike]: Root-to-link homogeneous transforms keyed by link name
+            dict[str, ArrayT]: Pose(s) of shape ``(..., 4, 4)``, keyed by link name.
         """
-        base_transform, joint_positions = self._convert_to_arraylike(
-            base_transform, joint_positions
-        )
-        root_to_link = self._compute_tree_homogeneous_traversal(
-            base_transform=base_transform,
-            joint_positions=joint_positions,
-        )
-        return {self._node_names[idx]: root_to_link[idx] for idx in self._node_indices}
+        q = self.math.as_vector(joint_positions)
+        poses = [self.math.asarray(base_transform)]
+        for body in self.model.bodies[1:]:
+            H = body.joint.homogeneous(self.math.item(q, body.joint.idx))
+            poses.append(poses[body.parent] @ H)
+        attachments = {link: self.model.attachment(link) for link in self.model.links}
+        shape = q.shape[:-1] + (4, 4)
+        return {
+            link: poses[body] @ self.math.broadcast_to(H, shape)
+            for link, (body, H) in attachments.items()
+        }
 
-    def joints_jacobian(
-        self, frame: str, joint_positions: npt.ArrayLike
-    ) -> npt.ArrayLike:
-        """Returns the Jacobian relative to the specified `frame`.
+    def _body_jacobian(
+        self, frame: str, q: ArrayT
+    ) -> tuple[ArrayT, list[tuple[int, ArrayT]]]:
+        """Body-fixed Jacobian of ``frame``: its base block and its ``(dof, column)`` pairs."""
+        body_index, H = self.model.attachment(frame)
+        # The batch comes from q, also when no joint moves the frame.
+        H = self.math.broadcast_to(H, q.shape[:-1] + (4, 4))
+        X = self.math.adjoint_inverse(H)
+        columns = []
+        for body in self.model.path_to_base(body_index):
+            joint = body.joint
+            columns.append((joint.idx, X @ joint.motion_subspace()))
+            X = X @ joint.spatial_transform(self.math.item(q, joint.idx))
+        return X, columns
+
+    def _assemble_columns(
+        self, base_block: ArrayT, columns: list[tuple[int, ArrayT]]
+    ) -> ArrayT:
+        """Concatenate the base block with the joint columns, zero where not given."""
+        dense = [self.math.zeros(6, 1)] * self.NDoF
+        for dof, column in columns:
+            dense[dof] = column
+        return self.math.concatenate([base_block, *dense])
+
+    def jacobian(self, frame: str, base_transform: Any, joint_positions: Any) -> ArrayT:
+        r"""Compute the floating-base Jacobian of ``frame``.
+
+        Expressed in :attr:`frame_velocity_representation`.
+
+        .. math::
+
+            {}^C v_F = J \nu, \qquad
+            J = {}^C X_F \begin{bmatrix} {}^F X_B \, {}^B X_C & \cdots & {}^F X_i S_i & \cdots \end{bmatrix}
+
+        where the column of joint :math:`i` is zero if the joint does not move the frame.
 
         Args:
-            frame (str): The frame to which the jacobian will be computed
-            base_transform (npt.ArrayLike): The homogenous transform from base to world frame
-            joint_positions (npt.ArrayLike): The joints position
+            frame (str): Name of the target link or frame.
+            base_transform: Homogeneous transform(s) from base to world frame of shape
+                ``(..., 4, 4)``.
+            joint_positions: Joint position vector(s) of shape ``(..., NDoF)``.
 
         Returns:
-            J (npt.ArrayLike): The Joints Jacobian relative to the frame
+            ArrayT: Floating-base Jacobian of shape ``(..., 6, 6 + NDoF)``.
+
+        Raises:
+            ValueError: If ``frame`` is not in the robot model.
         """
-        joint_positions = self._convert_to_arraylike(joint_positions)
-
-        batch_size = (
-            joint_positions.shape[:-1] if len(joint_positions.shape) >= 2 else ()
+        H = self.math.asarray(base_transform)
+        q = self.math.as_vector(joint_positions)
+        adjoint, _, adjoint_inverse = self._adjoints()
+        L_X_B, columns = self._body_jacobian(frame, q)
+        W_H_L = self.forward_kinematics(frame, H, q)
+        return adjoint(W_H_L) @ self._assemble_columns(
+            L_X_B @ adjoint_inverse(H), columns
         )
 
-        eye = self.math.factory.eye(batch_size + (4,))
-        traversal = self._compute_chain_homogeneous_traversal(
-            frame=frame,
-            base_transform=eye,
-            joint_positions=joint_positions,
-        )
-        return self._joints_jacobian_from_traversal(
-            traversal=traversal,
-            joint_positions=joint_positions,
-        )
+    def relative_jacobian(self, frame: str, joint_positions: Any) -> ArrayT:
+        r"""Compute the Jacobian of ``frame`` relative to the root link.
 
-    def jacobian(
-        self, frame: str, base_transform: npt.ArrayLike, joint_positions: npt.ArrayLike
-    ) -> npt.ArrayLike:
-        """Returns the Jacobian for `frame`.
+        These are the joint columns of :meth:`jacobian` with the base at the identity,
+        expressed in :attr:`frame_velocity_representation`.
+
+        .. math::
+
+            {}^C v_{B,F} = J \dot{s}
 
         Args:
-            frame (str): The frame to which the jacobian will be computed
-            base_transform (npt.ArrayLike): The homogenous transform from base to world frame
-            joint_positions (npt.ArrayLike): The joints position
+            frame (str): Name of the target link or frame.
+            joint_positions: Joint position vector(s) of shape ``(..., NDoF)``.
 
         Returns:
-            npt.ArrayLike: The Jacobian for the specified frame
+            ArrayT: Relative Jacobian of shape ``(..., 6, NDoF)``.
+
+        Raises:
+            ValueError: If ``frame`` is not in the robot model.
         """
-
-        base_transform, joint_positions = self._convert_to_arraylike(
-            base_transform, joint_positions
-        )
-
-        batch_size = (
-            joint_positions.shape[:-1] if len(joint_positions.shape) >= 2 else ()
-        )
-        eye = self.math.factory.eye(batch_size + (4,))
-        traversal = self._compute_chain_homogeneous_traversal(
-            frame=frame,
-            base_transform=eye,
-            joint_positions=joint_positions,
-        )
-        J = self._joints_jacobian_from_traversal(
-            traversal=traversal,
-            joint_positions=joint_positions,
-        )
-        B_H_L = traversal.root_to_target
-        L_X_B = self.math.adjoint_inverse(B_H_L)
-        J_tot = self.math.concatenate([L_X_B, J], axis=-1)
-        w_H_B = base_transform
-        if (
-            self.frame_velocity_representation
-            == Representations.BODY_FIXED_REPRESENTATION
-        ):
-            return J_tot
-        if self.frame_velocity_representation == Representations.MIXED_REPRESENTATION:
-            w_H_L = w_H_B @ B_H_L
-            LI_X_L = self.math.adjoint_mixed(w_H_L)
-
-            top_left = self.math.adjoint_mixed_inverse(base_transform)
-            top_right = self.math.factory.zeros(
-                joint_positions.shape[:-1] + (6, self.NDoF)
-            )
-            bottom_left = self.math.factory.zeros(
-                joint_positions.shape[:-1] + (self.NDoF, 6)
-            )
-            bottom_right = self.math.factory.eye(
-                joint_positions.shape[:-1] + (self.NDoF,)
-            )
-            top = self.math.concatenate([top_left, top_right], axis=-1)
-            bottom = self.math.concatenate([bottom_left, bottom_right], axis=-1)
-            X = self.math.concatenate([top, bottom], axis=-2)
-
-            J_tot = LI_X_L @ J_tot @ X
-            return J_tot
-
-        if (
-            self.frame_velocity_representation
-            == Representations.INERTIAL_FIXED_REPRESENTATION
-        ):
-            w_H_L = w_H_B @ B_H_L
-            I_X_L = self.math.adjoint(w_H_L)
-
-            top_left = self.math.adjoint_inverse(base_transform)
-            top_right = self.math.factory.zeros(
-                joint_positions.shape[:-1] + (6, self.NDoF)
-            )
-            bottom_left = self.math.factory.zeros(
-                joint_positions.shape[:-1] + (self.NDoF, 6)
-            )
-            bottom_right = self.math.factory.eye(
-                joint_positions.shape[:-1] + (self.NDoF,)
-            )
-            top = self.math.concatenate([top_left, top_right], axis=-1)
-            bottom = self.math.concatenate([bottom_left, bottom_right], axis=-1)
-            X = self.math.concatenate([top, bottom], axis=-2)
-
-            return I_X_L @ J_tot @ X
-
-        raise NotImplementedError(
-            "Only BODY_FIXED_REPRESENTATION, MIXED_REPRESENTATION and INERTIAL_FIXED_REPRESENTATION are implemented"
-        )
-
-    def relative_jacobian(
-        self, frame: str, joint_positions: npt.ArrayLike
-    ) -> npt.ArrayLike:
-        """Returns the Jacobian between the root link and a specified `frame`.
-
-        Args:
-            frame (str): The tip of the chain
-            joint_positions (npt.ArrayLike): The joints position
-
-        Returns:
-            J (npt.ArrayLike): The 6 x NDoF Jacobian between the root and the `frame`
-        """
-        joint_positions = self._convert_to_arraylike(joint_positions)
-        batch_size = (
-            joint_positions.shape[:-1] if len(joint_positions.shape) >= 2 else ()
-        )
-        eye = self.math.factory.eye(batch_size + (4,))
-        traversal = self._compute_chain_homogeneous_traversal(
-            frame=frame,
-            base_transform=eye,
-            joint_positions=joint_positions,
-        )
-        J = self._joints_jacobian_from_traversal(
-            traversal=traversal,
-            joint_positions=joint_positions,
-        )
-        if (
-            self.frame_velocity_representation
-            == Representations.BODY_FIXED_REPRESENTATION
-        ):
-            return J
-        elif self.frame_velocity_representation == Representations.MIXED_REPRESENTATION:
-            B_H_L = traversal.root_to_target
-            LI_X_L = self.math.adjoint_mixed(B_H_L)
-            return LI_X_L @ J
-
-        elif (
-            self.frame_velocity_representation
-            == Representations.INERTIAL_FIXED_REPRESENTATION
-        ):
-            B_H_L = traversal.root_to_target
-            I_X_L = self.math.adjoint(B_H_L)
-            return I_X_L @ J
-
-        raise NotImplementedError(
-            "Only BODY_FIXED_REPRESENTATION, MIXED_REPRESENTATION and INERTIAL_FIXED_REPRESENTATION are implemented"
-        )
+        J = self.jacobian(frame, self.math.eye4, joint_positions)
+        return self.math.submatrix(J, slice(None), slice(6, None))
 
     def jacobian_dot(
         self,
         frame: str,
-        base_transform: npt.ArrayLike,
-        joint_positions: npt.ArrayLike,
-        base_velocity: npt.ArrayLike,
-        joint_velocities: npt.ArrayLike,
-    ) -> npt.ArrayLike:
-        """Returns the Jacobian time derivative for `frame`.
+        base_transform: Any,
+        joint_positions: Any,
+        base_velocity: Any,
+        joint_velocities: Any,
+    ) -> ArrayT:
+        r"""Compute the time derivative of the floating-base Jacobian of ``frame``.
+
+        Expressed in :attr:`frame_velocity_representation`.
+
+        .. math::
+
+            {}^C \dot{v}_F = J \dot{\nu} + \dot{J} \nu, \qquad
+            \dot{J} = {}^C \dot{X}_F \, {}^F J + {}^C X_F \, {}^F \dot{J}
+
+        where :math:`{}^F J` is the body-fixed Jacobian, whose joint columns vary as
+
+        .. math::
+
+            \frac{d}{dt} \left( {}^F X_i S_i \right) = {}^F v_{F,i} \times \left( {}^F X_i S_i \right)
+
+        with :math:`{}^F v_{F,i}` the velocity of body :math:`i` relative to the frame.
 
         Args:
-            frame (str): The frame to which the jacobian will be computed
-            base_transform (npt.ArrayLike): The homogenous transform from base to world frame
-            joint_positions (npt.ArrayLike): The joints position
-            base_velocity (npt.ArrayLike): The spatial velocity of the base
-            joint_velocities (npt.ArrayLike): The joints velocities
+            frame (str): Name of the target link or frame.
+            base_transform: Homogeneous transform(s) from base to world frame of shape
+                ``(..., 4, 4)``.
+            joint_positions: Joint position vector(s) of shape ``(..., NDoF)``.
+            base_velocity: 6D base velocity vector(s) of shape ``(..., 6)`` in
+                :attr:`frame_velocity_representation`.
+            joint_velocities: Joint velocity vector(s) of shape ``(..., NDoF)``.
 
         Returns:
-            J_dot (npt.ArrayLike): The Jacobian derivative relative to the frame
+            ArrayT: Jacobian time derivative of shape ``(..., 6, 6 + NDoF)``.
 
+        Raises:
+            ValueError: If ``frame`` is not in the robot model.
         """
+        math = self.math
+        H = math.asarray(base_transform)
+        q = math.as_vector(joint_positions)
+        nu_base = math.as_vector(base_velocity)
+        q_dot = math.as_vector(joint_velocities)
+        adjoint, adjoint_derivative, adjoint_inverse = self._adjoints()
 
-        base_transform, joint_positions, base_velocity, joint_velocities = (
-            self._convert_to_arraylike(
-                base_transform, joint_positions, base_velocity, joint_velocities
-            )
+        L_X_B, columns = self._body_jacobian(frame, q)
+        # Walking from the frame to the base, v_rel is the velocity of the current body
+        # relative to the frame, so that d/dt (L_X_i S_i) = v_rel x (L_X_i S_i).
+        v_rel = math.zeros(6)
+        columns_dot = []
+        for dof, column in columns:
+            twist = math.submatrix(column, slice(None), 0)
+            columns_dot.append((dof, math.column(math.spatial_cross(v_rel, twist))))
+            v_rel = v_rel - math.mxv(column, math.segment(q_dot, dof, dof + 1))
+        L_X_B_dot = math.spatial_skew(v_rel) @ L_X_B
+
+        B_X_C = adjoint_inverse(H)
+        v_base = math.mxv(B_X_C, nu_base)
+        B_X_C_dot = adjoint_derivative(math.homogeneous_inverse(H), -v_base)
+        J = self._assemble_columns(L_X_B @ B_X_C, columns)
+        J_dot = self._assemble_columns(
+            L_X_B_dot @ B_X_C + L_X_B @ B_X_C_dot, columns_dot
         )
 
-        batch_size = base_transform.shape[:-2] if len(base_transform.shape) > 2 else ()
+        W_H_L = self.forward_kinematics(frame, H, q)
+        C_X_L = adjoint(W_H_L)
+        nu_frame = math.mxv(C_X_L, math.mxv(L_X_B, v_base) - v_rel)
+        return adjoint_derivative(W_H_L, nu_frame) @ J + C_X_L @ J_dot
 
-        I4 = self.math.factory.eye(batch_size + (4,))
-        traversal = self._compute_chain_homogeneous_traversal(
-            frame=frame,
-            base_transform=I4,
-            joint_positions=joint_positions,
+    # --- Composite rigid bodies: mass matrix, momentum and center of mass ---
+
+    def _composite_inertias(self, X: list[ArrayT]) -> list[ArrayT]:
+        r"""Inertia of the subtree rooted at each body.
+
+        .. math::
+
+            I^c_i = I_i + \sum_{j \,:\, p(j) = i} X_j^\top I^c_j X_j
+        """
+        bodies = self.model.bodies
+        inertias = [body.inertia for body in bodies]
+        for i in range(len(bodies) - 1, 0, -1):
+            parent = bodies[i].parent
+            inertias[parent] = (
+                inertias[parent] + self.math.mT(X[i]) @ inertias[i] @ X[i]
+            )
+        return inertias
+
+    def mass_matrix(self, base_transform: Any, joint_positions: Any) -> ArrayT:
+        r"""Compute the floating-base mass matrix.
+
+        Implements Featherstone's Composite Rigid Body Algorithm (CRBA), with the base
+        treated as a 6-DoF joint.
+
+        .. math::
+
+            M_{ij} = M_{ji}^\top = S_i^\top \, {}^j X_i^\top I^c_j S_j
+
+        for :math:`j` in the subtree of :math:`i`, and zero if the two are on different branches.
+        :math:`I^c_j` is the inertia of the subtree of :math:`j`, and :math:`S_0 = {}^B X_C`.
+
+        Args:
+            base_transform: Homogeneous transform(s) from base to world frame of shape
+                ``(..., 4, 4)``.
+            joint_positions: Joint position vector(s) of shape ``(..., NDoF)``.
+
+        Returns:
+            ArrayT: Mass matrix of shape ``(..., 6 + NDoF, 6 + NDoF)``.
+        """
+        math = self.math
+        bodies = self.model.bodies
+        _, _, adjoint_inverse = self._adjoints()
+        X = self._joint_transforms(math.as_vector(joint_positions))
+        inertias = self._composite_inertias(X)
+
+        # The base is treated as a 6-DoF joint with motion subspace B_X_C.
+        S = [adjoint_inverse(math.asarray(base_transform))]
+        S += [body.joint.motion_subspace() for body in bodies[1:]]
+        position = [0] + [body.joint.idx + 1 for body in bodies[1:]]
+        sizes = [6] + [1] * self.NDoF
+        zeros = {(m, n): math.zeros(m, n) for m in (1, 6) for n in (1, 6)}
+        M = [[zeros[rows, cols] for cols in sizes] for rows in sizes]
+        for i in range(len(bodies)):
+            F = inertias[i] @ S[i]
+            M[position[i]][position[i]] = math.mT(S[i]) @ F
+            j = i
+            while j > 0:
+                F = math.mT(X[j]) @ F
+                j = bodies[j].parent
+                block = math.mT(S[j]) @ F
+                M[position[j]][position[i]] = block
+                M[position[i]][position[j]] = math.mT(block)
+        return math.block(M)
+
+    def _base_momentum(self, H: ArrayT, q: ArrayT) -> tuple[ArrayT, ArrayT]:
+        r"""Composite inertia, and momentum matrix about the base origin in base coordinates.
+
+        .. math::
+
+            I^c_0, \qquad P = \begin{bmatrix}
+                I^c_0 \, {}^B X_C & \cdots & {}^i X_B^\top I^c_i S_i & \cdots
+            \end{bmatrix}
+        """
+        math = self.math
+        _, _, adjoint_inverse = self._adjoints()
+        X = self._joint_transforms(q)
+        inertias = self._composite_inertias(X)
+        X_base = [math.eye6]
+        columns = []
+        for i, body in enumerate(self.model.bodies[1:], start=1):
+            X_base.append(X[i] @ X_base[body.parent])
+            momentum = inertias[i] @ body.joint.motion_subspace()
+            columns.append((body.joint.idx, math.mT(X_base[i]) @ momentum))
+        return inertias[0], self._assemble_columns(
+            inertias[0] @ adjoint_inverse(H), columns
         )
-        B_H_L = traversal.root_to_target
-        L_H_B = self.math.homogeneous_inverse(B_H_L)
 
-        if self.frame_velocity_representation == Representations.MIXED_REPRESENTATION:
-            # frame C = B[I] for mixed representation
-            B_v_C = self.math.mxv(
-                self.math.adjoint_mixed_inverse(base_transform), base_velocity
-            )
-        elif (
-            self.frame_velocity_representation
-            == Representations.INERTIAL_FIXED_REPRESENTATION
-        ):
-            # frame C = I for inertial-fixed representation
-            B_v_C = self.math.mxv(
-                self.math.adjoint_inverse(base_transform), base_velocity
-            )
-        elif (
-            self.frame_velocity_representation
-            == Representations.BODY_FIXED_REPRESENTATION
-        ):
-            # frame C = B for body-fixed representation
-            B_v_C = base_velocity
-        else:
-            raise NotImplementedError(
-                "Only BODY_FIXED_REPRESENTATION, MIXED_REPRESENTATION, and INERTIAL_FIXED_REPRESENTATION are implemented"
-            )
+    def centroidal_momentum_matrix(
+        self, base_transform: Any, joint_positions: Any
+    ) -> ArrayT:
+        r"""Compute the Centroidal Momentum Matrix (Orin et al., 2013).
 
-        v = self.math.mxv(self.math.adjoint(L_H_B), B_v_C)
-        a = self.math.mxv(self.math.adjoint_derivative(L_H_B, v), B_v_C)
+        Maps the generalized velocity to the momentum about the center of mass, without
+        assembling the mass matrix.
 
-        J_base_full = self.math.adjoint_inverse(B_H_L)
-        J_base_cols = [J_base_full[..., :, i : i + 1] for i in range(6)]
-        J_dot_base_full = self.math.adjoint_derivative(L_H_B, v)
-        J_dot_base_cols = [J_dot_base_full[..., :, i : i + 1] for i in range(6)]
+        .. math::
 
-        cols: list = [None] * self.NDoF
-        cols_dot: list = [None] * self.NDoF
+            h_G = J_{cm} \nu, \qquad
+            J_{cm} = \begin{bmatrix} R & 0 \\ 0 & R \end{bmatrix}
+                \begin{bmatrix} 1 & 0 \\ -c^\wedge & 1 \end{bmatrix} P
 
-        for joint, B_H_j in zip(traversal.joints, traversal.root_to_joint):
-            if joint.idx is None:
-                continue
+        where :math:`P \nu` is the momentum about the base origin and :math:`c` the center of mass,
+        both in base coordinates. :math:`R = {}^W R_B`, or the identity in the body-fixed
+        representation.
 
-            q_dot = joint_velocities[..., joint.idx]
-            L_H_j = L_H_B @ B_H_j
-            S = joint.motion_subspace()
-            J_j = self.math.adjoint(L_H_j) @ S
+        Args:
+            base_transform: Homogeneous transform(s) from base to world frame of shape
+                ``(..., 4, 4)``.
+            joint_positions: Joint position vector(s) of shape ``(..., NDoF)``.
 
-            v = v + self.math.vxs(J_j, q_dot)
-            J_dot_j = self.math.adjoint_derivative(L_H_j, v) @ S
-            a = a + self.math.vxs(J_dot_j, q_dot)
-
-            if joint.idx is not None:
-                cols[joint.idx] = J_j
-                cols_dot[joint.idx] = J_dot_j
-
-        zero_col = self.math.factory.zeros(batch_size + (6, 1))
-        cols = [zero_col if c is None else c for c in cols]
-        cols_dot = [zero_col if c is None else c for c in cols_dot]
-
-        J = self.math.concatenate([*J_base_cols, *cols], axis=-1)
-        J_dot = self.math.concatenate([*J_dot_base_cols, *cols_dot], axis=-1)
-
+        Returns:
+            ArrayT: Centroidal momentum matrix of shape ``(..., 6, 6 + NDoF)``.
+        """
+        math = self.math
+        H = math.asarray(base_transform)
+        inertia, momentum = self._base_momentum(H, math.as_vector(joint_positions))
+        linear = math.submatrix(momentum, slice(0, 3), slice(None))
+        angular = math.submatrix(momentum, slice(3, 6), slice(None))
+        minus_skew_com = (
+            math.submatrix(inertia, slice(0, 3), slice(3, 6)) / self.get_total_mass()
+        )
+        Jcm = math.block([[linear], [angular + minus_skew_com @ linear]])
         if (
             self.frame_velocity_representation
             == Representations.BODY_FIXED_REPRESENTATION
         ):
-            return J_dot
+            return Jcm
+        return math.adjoint_mixed(H) @ Jcm
 
-        elif self.frame_velocity_representation == Representations.MIXED_REPRESENTATION:
-            adj = self.math.adjoint_mixed
-            adj_derivative = self.math.adjoint_mixed_derivative
-            adj_inverse = self.math.adjoint_mixed_inverse
-        elif (
-            self.frame_velocity_representation
-            == Representations.INERTIAL_FIXED_REPRESENTATION
-        ):
-            adj = self.math.adjoint
-            adj_derivative = self.math.adjoint_derivative
-            adj_inverse = self.math.adjoint_inverse
-        else:
-            raise NotImplementedError(
-                "Only BODY_FIXED_REPRESENTATION, MIXED_REPRESENTATION and INERTIAL_FIXED_REPRESENTATION are implemented"
-            )
-        I_H_L = base_transform @ B_H_L
-        I_X_L = adj(I_H_L)
-        I_v_L = self.math.mxv(I_X_L, v)
-        I_X_L_dot = adj_derivative(I_H_L, I_v_L)
+    def CoM_position(self, base_transform: Any, joint_positions: Any) -> ArrayT:
+        r"""Compute the center of mass position in world coordinates.
 
-        adj_inv = adj_inverse(base_transform)
+        .. math::
 
-        Z_6xN = self.math.factory.zeros(batch_size + (6, self.NDoF))
-        Z_Nx6 = self.math.factory.zeros(batch_size + (self.NDoF, 6))
-        I_N = self.math.factory.eye(batch_size + (self.NDoF,))
+            p_G = \frac{1}{m} \sum_i m_i \, {}^W H_i \, c_i
 
-        top = self.math.concatenate([adj_inv, Z_6xN], axis=-1)
-        bottom = self.math.concatenate([Z_Nx6, I_N], axis=-1)
-        X = self.math.concatenate([top, bottom], axis=-2)
-
-        B_H_I = self.math.homogeneous_inverse(base_transform)
-        B_H_I_deriv = adj_derivative(B_H_I, -B_v_C)
-
-        Z_NxN = self.math.factory.zeros(batch_size + (self.NDoF, self.NDoF))
-        topd = self.math.concatenate([B_H_I_deriv, Z_6xN], axis=-1)
-        bottomd = self.math.concatenate([Z_Nx6, Z_NxN], axis=-1)
-        X_dot = self.math.concatenate([topd, bottomd], axis=-2)
-
-        return (I_X_L_dot @ J @ X) + (I_X_L @ J_dot @ X) + (I_X_L @ J @ X_dot)
-
-    def CoM_position(
-        self, base_transform: npt.ArrayLike, joint_positions: npt.ArrayLike
-    ) -> npt.ArrayLike:
-        """Returns the CoM position
+        where :math:`c_i` is the center of mass of link :math:`i` in homogeneous link coordinates.
 
         Args:
-            base_transform (npt.ArrayLike): The homogenous transform from base to world frame
-            joint_positions (npt.ArrayLike): The joints position
+            base_transform: Homogeneous transform(s) from base to world frame of shape
+                ``(..., 4, 4)``.
+            joint_positions: Joint position vector(s) of shape ``(..., NDoF)``.
 
         Returns:
-            com (npt.ArrayLike): The CoM position
+            ArrayT: Center of mass position(s) of shape ``(..., 3)``.
         """
-        base_transform, joint_positions = self._convert_to_arraylike(
-            base_transform, joint_positions
-        )
-        batch_size = base_transform.shape[:-2] if len(base_transform.shape) > 2 else ()
+        poses = self.link_poses(base_transform, joint_positions)
+        moments = [
+            self.math.mxv(poses[name], link.first_moment())
+            for name, link in self.model.links.items()
+        ]
+        return self.math.segment(sum(moments), 0, 3) / self.get_total_mass()
 
-        root_to_link = self._compute_tree_homogeneous_traversal(
-            base_transform=base_transform,
-            joint_positions=joint_positions,
-        )
-        com_pos = self.math.factory.zeros(batch_size + (3,))
-        for idx, node in enumerate(self.model.tree):
-            link = node.link
-            I_H_l = root_to_link[idx]
-            I_H_com = I_H_l @ link.homogeneous()
-            link_pos = I_H_com[..., :3, 3:4]
-            com_pos += self.math.vxs(link_pos, link.inertial.mass)
-        com_pos /= self._convert_to_arraylike(self.get_total_mass())
-        return com_pos
+    def CoM_jacobian(self, base_transform: Any, joint_positions: Any) -> ArrayT:
+        r"""Compute the Jacobian of the center of mass position.
 
-    def CoM_jacobian(
-        self, base_transform: npt.ArrayLike, joint_positions: npt.ArrayLike
-    ) -> npt.ArrayLike:
-        """Returns the center of mass (CoM) Jacobian using the centroidal momentum matrix.
+        Maps the generalized velocity, in :attr:`frame_velocity_representation`, to the
+        linear velocity of the center of mass in world coordinates.
+
+        .. math::
+
+            \dot{p}_G = J_G \nu, \qquad J_G = \frac{1}{m} \, {}^W R_B \, P_{lin}
+
+        where :math:`P_{lin}` are the linear rows of the momentum matrix in base coordinates.
 
         Args:
-            base_transform (npt.ArrayLike): The homogenous transform from base to world frame
-            joint_positions (npt.ArrayLike): The joints position
+            base_transform: Homogeneous transform(s) from base to world frame of shape
+                ``(..., 4, 4)``.
+            joint_positions: Joint position vector(s) of shape ``(..., NDoF)``.
 
         Returns:
-            J_com (npt.ArrayLike): The CoM Jacobian
+            ArrayT: Center of mass Jacobian of shape ``(..., 3, 6 + NDoF)``.
         """
-        base_transform, joint_positions = self._convert_to_arraylike(
-            base_transform, joint_positions
-        )
-        batch_size = base_transform.shape[:-2] if len(base_transform.shape) > 2 else ()
-        ori_frame_velocity_representation = self.frame_velocity_representation
-        self.frame_velocity_representation = Representations.MIXED_REPRESENTATION
-        _, Jcm = self.crba(base_transform, joint_positions)
-        Xm = self.math.adjoint_mixed(base_transform)
-        In = self.math.factory.eye(batch_size + (self.NDoF,))
-        Z6n = self.math.factory.zeros(batch_size + (6, self.NDoF))
-        Zn6 = self.math.factory.zeros(batch_size + (self.NDoF, 6))
-        if (
-            ori_frame_velocity_representation
-            == Representations.BODY_FIXED_REPRESENTATION
-        ):
+        math = self.math
+        H = math.asarray(base_transform)
+        _, momentum = self._base_momentum(H, math.as_vector(joint_positions))
+        linear = math.submatrix(momentum, slice(0, 3), slice(None))
+        return math.rotation(H) @ linear / self.get_total_mass()
 
-            top = self.math.concatenate([Xm, Z6n], axis=-1)
-            bot = self.math.concatenate([Zn6, In], axis=-1)
-            X = self.math.concatenate([top, bot], axis=-2)
-            Jcm = Jcm @ X
-        elif (
-            ori_frame_velocity_representation
-            == Representations.INERTIAL_FIXED_REPRESENTATION
-        ):
-            Xi = self.math.adjoint_inverse(base_transform)
-            A = self.math.mtimes(Xm, Xi)
-            top = self.math.concatenate([A, Z6n], axis=-1)
-            bot = self.math.concatenate([Zn6, In], axis=-1)
-            X = self.math.concatenate([top, bot], axis=-2)
-            Jcm = Jcm @ X
-        self.frame_velocity_representation = ori_frame_velocity_representation
-        return Jcm[..., :3, :] / self._convert_to_arraylike(self.get_total_mass())
-
-    def get_total_mass(self):
-        """Returns the total mass of the robot
+    def get_total_mass(self) -> ArrayT:
+        """Compute the total mass of the robot.
 
         Returns:
-            mass: The total mass
+            ArrayT: Sum of the masses of all the links.
         """
         return self.model.get_total_mass()
 
+    # --- Dynamics ---
+
+    def _external_wrenches(
+        self, external_wrenches: dict[str, Any] | None, H: ArrayT, q: ArrayT
+    ) -> Iterator[tuple[int, ArrayT]]:
+        """Index of the loaded bodies, and wrenches in body coordinates."""
+        math = self.math
+        adjoint, _, _ = self._adjoints()
+        for frame, wrench in (external_wrenches or {}).items():
+            i, body_H_frame = self.model.attachment(frame)
+            C_X_L = adjoint(self.forward_kinematics(frame, H, q))
+            C_X_body = C_X_L @ math.adjoint_inverse(body_H_frame)
+            yield i, math.mxv(math.mT(C_X_body), math.as_vector(wrench))
+
     def rnea(
         self,
-        base_transform: npt.ArrayLike,
-        joint_positions: npt.ArrayLike,
-        base_velocity: npt.ArrayLike,
-        joint_velocities: npt.ArrayLike,
-        g: npt.ArrayLike,
-    ) -> npt.ArrayLike:
-        """
-        Batched Recursive Newton-Euler (reduced: no joint/base accelerations, no external forces).
+        base_transform: Any,
+        joint_positions: Any,
+        base_velocity: Any,
+        joint_velocities: Any,
+        base_acceleration: Any,
+        joint_accelerations: Any,
+        g: Any,
+        external_wrenches: dict[str, Any] | None = None,
+    ) -> ArrayT:
+        r"""Compute the floating-base inverse dynamics.
+
+        Implements the Recursive Newton-Euler Algorithm (RNEA), in
+        :attr:`frame_velocity_representation`. It returns the generalized forces producing the
+        given accelerations
+
+        .. math::
+
+            \begin{bmatrix} f_B \\ \tau \end{bmatrix} =
+                M(q) \dot{\nu} + C(q, \nu) \nu + g(q) - \sum_k J_k^\top f_k
+
+        Zero accelerations yield the bias forces, with a zero ``g`` the Coriolis term, and zero
+        velocities too the gravity term.
+
+        The outward pass computes velocities, accelerations and forces of the bodies
+
+        .. math::
+
+            v_i &= X_i v_{p(i)} + S_i \dot{s}_i \\
+            a_i &= X_i a_{p(i)} + v_i \times S_i \dot{s}_i + S_i \ddot{s}_i \\
+            f_i &= I_i a_i + v_i \times^* I_i v_i - f^{ext}_i
+
+        starting from the base, where gravity enters as a fictitious acceleration
+
+        .. math::
+
+            v_0 = {}^B X_C \, v_B, \qquad
+            a_0 = {}^B X_C \, (\dot{v}_B - {}^C \dot{X}_B \, v_0) - {}^B g
+
+        The inward pass projects the forces accumulated from the leaves
+
+        .. math::
+
+            f_{p(i)} \mathrel{+}= X_i^\top f_i, \qquad
+            \tau_i = S_i^\top f_i, \qquad f_B = {}^B X_C^\top f_0
 
         Args:
-            base_transform (npt.ArrayLike): The homogenous transform from base to world frame
-            joint_positions (npt.ArrayLike): The joints position
-            base_velocity (npt.ArrayLike): The base spatial velocity
-            joint_velocities (npt.ArrayLike): The joints velocities
-            g (npt.ArrayLike): The gravity vector
+            base_transform: Homogeneous transform(s) from base to world frame of shape
+                ``(..., 4, 4)``.
+            joint_positions: Joint position vector(s) of shape ``(..., NDoF)``.
+            base_velocity: 6D base velocity vector(s) of shape ``(..., 6)`` in
+                :attr:`frame_velocity_representation`.
+            joint_velocities: Joint velocity vector(s) of shape ``(..., NDoF)``.
+            base_acceleration: Derivative of ``base_velocity``, of shape ``(..., 6)``.
+            joint_accelerations: Joint acceleration vector(s) of shape ``(..., NDoF)``.
+            g: 6D gravity acceleration in world coordinates of shape ``(..., 6)``, e.g.
+                ``[0, 0, -9.80665, 0, 0, 0]``.
+            external_wrenches (dict[str, Any] | None, optional): 6D wrench(es) of shape
+                ``(..., 6)`` keyed by link or frame name, dual to the frame velocity in
+                :attr:`frame_velocity_representation`.
 
         Returns:
-            tau (npt.ArrayLike): The vector of generalized forces
+            ArrayT: Generalized forces ``[base, joints]`` of shape ``(..., 6 + NDoF)``.
         """
-        base_transform, joint_positions, base_velocity, joint_velocities, g = (
-            self._convert_to_arraylike(
-                base_transform, joint_positions, base_velocity, joint_velocities, g
-            )
-        )
-
         math = self.math
-        n = self.NDoF
-        node_count = self._node_count
-        parent_indices = self._parent_indices
-        joint_indices = self._joint_indices_per_node
-        motion_subspaces = self._motion_subspaces
-        inertias = self._spatial_inertias
-        joints = self._joints_per_node
-        root_idx = self._root_index
-        node_indices = self._node_indices
-        rev_indices = self._rev_node_indices
+        bodies = self.model.bodies
+        H = math.asarray(base_transform)
+        q = math.as_vector(joint_positions)
+        nu_base = math.as_vector(base_velocity)
+        q_dot = math.as_vector(joint_velocities)
+        nu_dot_base = math.as_vector(base_acceleration)
+        q_ddot = math.as_vector(joint_accelerations)
+        _, adjoint_derivative, adjoint_inverse = self._adjoints()
+        B_X_C = adjoint_inverse(H)
 
-        batch_shape = (
-            tuple(base_transform.shape[:-2]) if base_transform.ndim > 2 else ()
-        )
-
-        if (
-            self.frame_velocity_representation
-            == Representations.INERTIAL_FIXED_REPRESENTATION
-        ):
-            gravity_X = math.adjoint_inverse(base_transform)
-        else:
-            gravity_X = math.adjoint_mixed_inverse(base_transform)  # (...,6,6)
-
-        if (
-            self.frame_velocity_representation
-            == Representations.BODY_FIXED_REPRESENTATION
-        ):
-            # frame C = B for body-fixed representation
-            B_X_C = math.factory.eye(batch_shape + (6,))
-            transformed_acc = math.factory.zeros(batch_shape + (6,))
-        elif self.frame_velocity_representation == Representations.MIXED_REPRESENTATION:
-            # frame C = B[I] for mixed representation
-            B_X_C = math.adjoint_mixed_inverse(base_transform)
-            omega = base_velocity[..., 3:]
-            vlin = base_velocity[..., :3]
-            skew_omega_times_vlin = math.mxv(math.skew(omega), vlin)
-            top3 = -math.mxv(B_X_C[..., :3, :3], skew_omega_times_vlin)
-            bot3 = math.factory.zeros(batch_shape + (3,))
-            transformed_acc = math.concatenate([top3, bot3], axis=-1)
-        elif (
-            self.frame_velocity_representation
-            == Representations.INERTIAL_FIXED_REPRESENTATION
-        ):
-            # frame C = I for inertial-fixed representation
-            B_X_C = math.adjoint_inverse(base_transform)
-            transformed_acc = math.factory.zeros(batch_shape + (6,))
-        else:
-            raise NotImplementedError(
-                "Only BODY_FIXED_REPRESENTATION, MIXED_REPRESENTATION and INERTIAL_FIXED_REPRESENTATION are implemented"
+        X = self._joint_transforms(q)
+        v = [math.mxv(B_X_C, nu_base)]
+        bias = math.mxv(adjoint_derivative(H, nu_base), v[0])
+        gravity = math.mxv(math.adjoint_mixed_inverse(H), math.as_vector(g))
+        a = [math.mxv(B_X_C, nu_dot_base - bias) - gravity]
+        for i, body in enumerate(bodies[1:], start=1):
+            dof = body.joint.idx
+            S = body.joint.motion_subspace()
+            v_joint = math.mxv(S, math.segment(q_dot, dof, dof + 1))
+            a_joint = math.mxv(S, math.segment(q_ddot, dof, dof + 1))
+            v.append(math.mxv(X[i], v[body.parent]) + v_joint)
+            a.append(
+                math.mxv(X[i], a[body.parent])
+                + math.spatial_cross(v[i], v_joint)
+                + a_joint
             )
 
-        a0 = -(math.mxv(gravity_X, g)) + transformed_acc
-
-        if n > 0:
-            zero_q = math.zeros_like(joint_positions[..., 0])
-            zero_qd = math.zeros_like(joint_velocities[..., 0])
-        else:
-            zero_q = math.zeros_like(base_velocity[..., 0])
-            zero_qd = zero_q
-
-        Ic = [None] * node_count
-        Xup = [None] * node_count
-        v = [None] * node_count
-        a = [None] * node_count
-        f = [None] * node_count
-
-        for idx in node_indices:
-            Ic[idx] = inertias[idx]
-
-            if idx == root_idx:
-                Xup[idx] = self._root_spatial_transform
-                v[idx] = math.mxv(B_X_C, base_velocity)
-                a[idx] = math.mxv(Xup[idx], a0)
-                continue
-
-            joint = joints[idx]
-            parent = parent_indices[idx]
-            joint_idx = joint_indices[idx]
-
-            q = joint_positions[..., joint_idx] if joint_idx is not None else zero_q
-            qd = joint_velocities[..., joint_idx] if joint_idx is not None else zero_qd
-
-            X = joint.spatial_transform(q=q)
-            Xup[idx] = X
-
-            Phi_i = motion_subspaces[idx]
-            phi_qd = math.vxs(Phi_i, qd)
-            v[idx] = math.mxv(X, v[parent]) + phi_qd
-            a[idx] = math.mxv(X, a[parent]) + math.mxv(
-                math.spatial_skew(v[idx]), phi_qd
-            )
-
-            f[idx] = math.mxv(Ic[idx], a[idx]) + math.mxv(
-                math.spatial_skew_star(v[idx]), math.mxv(Ic[idx], v[idx])
-            )
-
-        # Root wrench contribution (skipped in loop above)
-        f[root_idx] = math.mxv(Ic[root_idx], a[root_idx]) + math.mxv(
-            math.spatial_skew_star(v[root_idx]), math.mxv(Ic[root_idx], v[root_idx])
-        )
-
-        tau_base = None
-        tau_joint_cols = [None] * n if n > 0 else []
-
-        for idx in rev_indices:
-            Phi_i = motion_subspaces[idx]
-            Fi = f[idx]
-            Phi_T = math.swapaxes(Phi_i, -2, -1)
-
-            if idx == root_idx:
-                tau_base = math.mxv(Phi_T, Fi)
-            else:
-                joint_idx = joint_indices[idx]
-                if joint_idx is not None:
-                    tau_joint_cols[joint_idx] = math.mxv(Phi_T, Fi)
-                parent = parent_indices[idx]
-                if parent >= 0:
-                    f[parent] = f[parent] + math.mxv(
-                        math.swapaxes(Xup[idx], -2, -1), Fi
-                    )
-
-        tau_base = math.mxv(math.swapaxes(B_X_C, -2, -1), tau_base)
-
-        if n > 0:
-            zero_tau = math.factory.zeros(batch_shape + (1,))
-            tau_joints = [
-                col if col is not None else zero_tau for col in tau_joint_cols
-            ]
-            tau_joints_vec = math.concatenate(tau_joints, axis=-1)
-        else:
-            tau_joints_vec = math.factory.zeros(batch_shape + (0,))
-
-        return math.concatenate([tau_base, tau_joints_vec], axis=-1)
+        f = [
+            math.mxv(body.inertia, a_i)
+            + math.spatial_cross_star(v_i, math.mxv(body.inertia, v_i))
+            for body, v_i, a_i in zip(bodies, v, a)
+        ]
+        for i, wrench in self._external_wrenches(external_wrenches, H, q):
+            f[i] = f[i] - wrench
+        tau = [math.zeros(1)] * self.NDoF
+        for i in range(len(bodies) - 1, 0, -1):
+            joint, parent = bodies[i].joint, bodies[i].parent
+            tau[joint.idx] = math.mxv(math.mT(joint.motion_subspace()), f[i])
+            f[parent] = f[parent] + math.mxv(math.mT(X[i]), f[i])
+        return math.concatenate([math.mxv(math.mT(B_X_C), f[0]), *tau])
 
     def aba(
         self,
-        base_transform: npt.ArrayLike,
-        joint_positions: npt.ArrayLike,
-        base_velocity: npt.ArrayLike,
-        joint_velocities: npt.ArrayLike,
-        joint_torques: npt.ArrayLike,
-        g: npt.ArrayLike,
-        external_wrenches: dict[str, npt.ArrayLike] | None = None,
-    ) -> npt.ArrayLike:
-        """Featherstone Articulated Body Algorithm for floating-base forward dynamics.
+        base_transform: Any,
+        joint_positions: Any,
+        base_velocity: Any,
+        joint_velocities: Any,
+        joint_torques: Any,
+        g: Any,
+        external_wrenches: dict[str, Any] | None = None,
+    ) -> ArrayT:
+        r"""Compute the floating-base forward dynamics.
+
+        Implements Featherstone's O(N) Articulated Body Algorithm (ABA). Uniform gravity only
+        shifts the base acceleration, hence it is added at the end.
+
+        Solves the equations of motion for the accelerations
+
+        .. math::
+
+            \dot{\nu} = M^{-1} \left( \begin{bmatrix} 0 \\ \tau \end{bmatrix}
+                + \sum_k J_k^\top f_k - h(q, \nu) \right)
+
+        The outward pass computes the velocities :math:`v_i` as in :meth:`rnea`, and
+
+        .. math::
+
+            c_i = v_i \times S_i \dot{s}_i, \qquad
+            p^A_i = v_i \times^* I_i v_i - f^{ext}_i, \qquad I^A_i = I_i
+
+        The inward pass accumulates the articulated inertias and bias forces
+
+        .. math::
+
+            U_i &= I^A_i S_i, \qquad D_i = S_i^\top U_i, \qquad u_i = \tau_i - S_i^\top p^A_i \\
+            I^a_i &= I^A_i - U_i D_i^{-1} U_i^\top, \qquad
+            p^a_i = p^A_i + I^a_i c_i + U_i D_i^{-1} u_i \\
+            I^A_{p(i)} &\mathrel{+}= X_i^\top I^a_i X_i, \qquad p^A_{p(i)} \mathrel{+}= X_i^\top p^a_i
+
+        The last outward pass computes the accelerations, from the one of the base
+
+        .. math::
+
+            a_0 &= - (I^A_0)^{-1} p^A_0, \qquad a'_i = X_i a_{p(i)} + c_i \\
+            \ddot{s}_i &= D_i^{-1} (u_i - U_i^\top a'_i), \qquad a_i = a'_i + S_i \ddot{s}_i
+
+        Gravity and the change of representation affect only the base
+
+        .. math::
+
+            \dot{v}_B = {}^C X_B (a_0 + {}^B g) + {}^C \dot{X}_B \, v_0
 
         Args:
-            base_transform (npt.ArrayLike): The homogenous transform from base to world frame
-            joint_positions (npt.ArrayLike): The joints position
-            base_velocity (npt.ArrayLike): The spatial velocity of the base
-            joint_velocities (npt.ArrayLike): The joints velocities
-            joint_torques (npt.ArrayLike): The joints torques/forces
-            g (npt.ArrayLike | None, optional): The gravity vector
-            external_wrenches (dict[str, npt.ArrayLike] | None, optional): A dictionary of external wrenches applied to specific links. Keys are link names, and values are 6D wrench vectors. Defaults to None.
+            base_transform: Homogeneous transform(s) from base to world frame of shape
+                ``(..., 4, 4)``.
+            joint_positions: Joint position vector(s) of shape ``(..., NDoF)``.
+            base_velocity: 6D base velocity vector(s) of shape ``(..., 6)`` in
+                :attr:`frame_velocity_representation`.
+            joint_velocities: Joint velocity vector(s) of shape ``(..., NDoF)``.
+            joint_torques: Joint torque/force vector(s) of shape ``(..., NDoF)``.
+            g: 6D gravity acceleration in world coordinates of shape ``(..., 6)``, e.g.
+                ``[0, 0, -9.80665, 0, 0, 0]``.
+            external_wrenches (dict[str, Any] | None, optional): 6D wrench(es) of shape
+                ``(..., 6)`` keyed by link or frame name, dual to the frame velocity in
+                :attr:`frame_velocity_representation`.
 
         Returns:
-            accelerations (npt.ArrayLike): The spatial acceleration of the base and joints accelerations
+            ArrayT: Generalized accelerations ``[base, joints]`` of shape ``(..., 6 + NDoF)``
+            in :attr:`frame_velocity_representation`.
         """
         math = self.math
-        n = self.NDoF
-        node_count = self._node_count
-        parent_indices = self._parent_indices
-        joint_indices = self._joint_indices_per_node
-        motion_subspaces = self._motion_subspaces
-        inertias = self._spatial_inertias
-        joints = self._joints_per_node
-        root_idx = self._root_index
-        node_indices = self._node_indices
-        rev_indices = self._rev_node_indices
+        bodies = self.model.bodies
+        H = math.asarray(base_transform)
+        q = math.as_vector(joint_positions)
+        nu_base = math.as_vector(base_velocity)
+        q_dot = math.as_vector(joint_velocities)
+        torques = math.as_vector(joint_torques)
+        adjoint, adjoint_derivative, adjoint_inverse = self._adjoints()
 
-        (
-            base_transform,
-            joint_positions,
-            base_velocity,
-            joint_velocities,
-            joint_torques,
-            g,
-        ) = self._convert_to_arraylike(
-            base_transform,
-            joint_positions,
-            base_velocity,
-            joint_velocities,
-            joint_torques,
-            g,
-        )
-
-        batch_shape = (
-            tuple(base_transform.shape[:-2]) if base_transform.ndim > 2 else ()
-        )
-
-        if external_wrenches is not None:
-            generalized_ext = math.factory.zeros(batch_shape + (6 + n,))
-            for frame, wrench in external_wrenches.items():
-                wrench_arr = self._convert_to_arraylike(wrench)
-                J = self.jacobian(frame, base_transform, joint_positions)
-                generalized_ext = generalized_ext + math.mxv(
-                    math.swapaxes(J, -2, -1), wrench_arr
-                )
-
-            base_ext = generalized_ext[..., :6]
-            joint_ext = (
-                generalized_ext[..., 6:] if n > 0 else math.zeros_like(joint_torques)
+        # Outward pass: velocities and velocity-product accelerations.
+        X = self._joint_transforms(q)
+        v = [math.mxv(adjoint_inverse(H), nu_base)]
+        c = [math.zeros(6)]
+        for i, body in enumerate(bodies[1:], start=1):
+            dof = body.joint.idx
+            v_joint = math.mxv(
+                body.joint.motion_subspace(), math.segment(q_dot, dof, dof + 1)
             )
-        else:
-            base_ext = math.factory.zeros(batch_shape + (6,))
-            joint_ext = math.zeros_like(joint_torques)
+            v.append(math.mxv(X[i], v[body.parent]) + v_joint)
+            c.append(math.spatial_cross(v[i], v_joint))
 
-        joint_torques_eff = joint_torques + joint_ext
+        inertia = [body.inertia for body in bodies]
+        bias = [
+            math.spatial_cross_star(v_i, math.mxv(I_i, v_i))
+            for I_i, v_i in zip(inertia, v)
+        ]
+        for i, wrench in self._external_wrenches(external_wrenches, H, q):
+            bias[i] = bias[i] - wrench
 
-        if self.frame_velocity_representation == Representations.MIXED_REPRESENTATION:
-            B_X_I = math.adjoint_mixed_inverse(base_transform)
-            I_X_B = math.adjoint_mixed(base_transform)
-        elif (
-            self.frame_velocity_representation
-            == Representations.INERTIAL_FIXED_REPRESENTATION
-        ):
-            B_X_I = math.adjoint_inverse(base_transform)
-            I_X_B = math.adjoint(base_transform)
-        elif (
-            self.frame_velocity_representation
-            == Representations.BODY_FIXED_REPRESENTATION
-        ):
-            B_X_I = I_X_B = math.factory.eye(batch_shape + (6,))
-        else:
-            raise NotImplementedError(
-                "Only BODY_FIXED_REPRESENTATION, MIXED_REPRESENTATION and INERTIAL_FIXED_REPRESENTATION are implemented"
-            )
+        # Inward pass: articulated inertias and bias forces.
+        gains: list[Any] = [None] * len(bodies)
+        drives: list[Any] = [None] * len(bodies)
+        for i in range(len(bodies) - 1, 0, -1):
+            joint, parent = bodies[i].joint, bodies[i].parent
+            S, dof = joint.motion_subspace(), joint.idx
+            U = inertia[i] @ S
+            D = math.mT(S) @ U
+            u = math.segment(torques, dof, dof + 1) - math.mxv(math.mT(S), bias[i])
+            gains[i] = U / D
+            drives[i] = u / math.item(D, 0)
+            I_a = inertia[i] - gains[i] @ math.mT(U)
+            p_a = bias[i] + math.mxv(I_a, c[i]) + math.mxv(gains[i], u)
+            inertia[parent] = inertia[parent] + math.mT(X[i]) @ I_a @ X[i]
+            bias[parent] = bias[parent] + math.mxv(math.mT(X[i]), p_a)
 
-        base_velocity_body = math.mxv(B_X_I, base_velocity)
+        # Outward pass: accelerations.
+        a = [math.solve_spd(inertia[0], -bias[0])]
+        q_ddot = [math.zeros(1)] * self.NDoF
+        for i, body in enumerate(bodies[1:], start=1):
+            a_i = math.mxv(X[i], a[body.parent]) + c[i]
+            q_ddot_i = drives[i] - math.mxv(math.mT(gains[i]), a_i)
+            q_ddot[body.joint.idx] = q_ddot_i
+            a.append(a_i + math.mxv(body.joint.motion_subspace(), q_ddot_i))
 
-        B_star_BI = math.swapaxes(I_X_B, -2, -1)
-        base_ext_body = math.mxv(B_star_BI, base_ext)
-
-        a0_input = math.mxv(math.adjoint_mixed_inverse(base_transform), g)
-
-        def zeros6():
-            return math.factory.zeros(batch_shape + (6,))
-
-        def eye6():
-            return math.factory.eye(batch_shape + (6,))
-
-        def expand_to_match(vec, reference):
-            expanded = math.expand_dims(vec, axis=-1)
-            expanded_ndim = expanded.ndim
-            reference_ndim = reference.ndim
-            if expanded_ndim != reference_ndim:
-                expanded = math.expand_dims(expanded, axis=-1)
-            return expanded
-
-        if n > 0:
-            zero_q = math.zeros_like(joint_positions[..., 0])
-        else:
-            zero_q = math.zeros_like(base_velocity[..., 0])
-
-        def tile_batch(arr):
-            if not batch_shape:
-                return arr
-            reps = batch_shape + (1,) * len(arr.shape)
-            return math.tile(arr, reps)
-
-        Xup = [None] * node_count
-        Scols: list[ArrayLike | None] = [None] * node_count
-        v = [None] * node_count
-        c = [None] * node_count
-        IA = [None] * node_count
-        pA = [None] * node_count
-        g_acc = [None] * node_count
-
-        for idx in node_indices:
-            IA[idx] = tile_batch(inertias[idx])
-
-            if idx == root_idx:
-                Xup[idx] = eye6()
-                v[idx] = base_velocity_body
-                c[idx] = zeros6()
-                g_acc[idx] = a0_input
-            else:
-                parent = parent_indices[idx]
-                joint = joints[idx]
-                joint_idx = joint_indices[idx]
-                q_i = (
-                    joint_positions[..., joint_idx] if joint_idx is not None else zero_q
-                )
-                X_current = joint.spatial_transform(q=q_i)
-                Xup[idx] = X_current
-
-                g_acc[idx] = math.mxv(X_current, g_acc[parent])
-
-                if joint_idx is not None:
-                    Si = tile_batch(motion_subspaces[idx])
-                    Scols[idx] = Si
-                    qd_i = joint_velocities[..., joint_idx]
-                    vJ = math.vxs(Si, qd_i)
-                else:
-                    Scols[idx] = None
-                    vJ = zeros6()
-
-                v[idx] = math.mxv(X_current, v[parent]) + vJ
-                c[idx] = math.mxv(math.spatial_skew(v[idx]), vJ)
-
-            pA[idx] = math.mxv(
-                math.spatial_skew_star(v[idx]), math.mxv(IA[idx], v[idx])
-            )
-
-        d_list: list[ArrayLike | None] = [None] * node_count
-        inv_d_list: list[ArrayLike | None] = [None] * node_count
-        u_list: list[ArrayLike | None] = [None] * node_count
-        U_list: list[ArrayLike | None] = [None] * node_count
-
-        for idx in rev_indices:
-            if idx == root_idx:
-                continue
-
-            parent = parent_indices[idx]
-            Xpt = math.swapaxes(Xup[idx], -2, -1)
-            Si = Scols[idx]
-            if Scols[idx] is not None:
-                U_i = math.mtimes(IA[idx], Si)
-                d_i = math.mtimes(math.swapaxes(Si, -2, -1), U_i)
-                joint_idx = joint_indices[idx]
-                tau_vec = joint_torques_eff[..., joint_idx]
-                Si_T_pA = math.mxv(math.swapaxes(Si, -2, -1), pA[idx])[..., 0]
-                u_i = tau_vec - Si_T_pA
-
-                d_list[idx] = d_i
-                u_list[idx] = u_i
-                U_list[idx] = U_i
-
-                inv_d = math.inv(d_i)
-                inv_d_list[idx] = inv_d
-                Ia = IA[idx] - math.mtimes(
-                    U_i, math.mtimes(inv_d, math.swapaxes(U_i, -2, -1))
-                )
-                gain = math.mtimes(inv_d, expand_to_match(u_i, inv_d))
-                gain_vec = gain[..., 0]
-                pa = pA[idx] + math.mxv(Ia, c[idx]) + math.mxv(U_i, gain_vec)
-            else:
-                Ia = IA[idx]
-                pa = pA[idx] + math.mxv(Ia, c[idx])
-
-            IA[parent] = IA[parent] + math.mtimes(math.mtimes(Xpt, Ia), Xup[idx])
-            pA[parent] = pA[parent] + math.mxv(Xpt, pa)
-
-        rhs_root = base_ext_body - pA[root_idx] + math.mxv(IA[root_idx], a0_input)
-        a_base = math.solve(IA[root_idx], rhs_root)
-
-        a = [None] * node_count
-        a[root_idx] = a_base
-
-        qdd_entries: list[ArrayLike | None] = [None] * n if n > 0 else []
-
-        for idx in node_indices:
-            if idx == root_idx:
-                continue
-
-            parent = parent_indices[idx]
-            a_pre = math.mxv(Xup[idx], a[parent]) + c[idx]
-            free_acc = g_acc[idx]
-            rel_acc = a_pre - free_acc if free_acc is not None else a_pre
-
-            Si = Scols[idx]
-            joint_idx = joint_indices[idx]
-
-            if Si is not None and joint_idx is not None:
-                U_i = U_list[idx]
-                U_T_rel_acc = math.mxv(math.swapaxes(U_i, -2, -1), rel_acc)[..., 0]
-                num = u_list[idx] - U_T_rel_acc
-                inv_d = inv_d_list[idx]
-                num_expanded = expand_to_match(num, inv_d)
-                gain_qdd = math.mtimes(inv_d, num_expanded)
-                qdd_col = gain_qdd[..., 0]
-                if joint_idx < n:
-                    qdd_entries[joint_idx] = qdd_col
-                a_correction_vec = math.mxv(Si, qdd_col)
-                a[idx] = a_pre + a_correction_vec
-            else:
-                a[idx] = a_pre
-
-        if n > 0:
-            zero_col = math.factory.zeros(batch_shape + (1,))
-            qdd_cols = [
-                entry if entry is not None else zero_col for entry in qdd_entries
-            ]
-            joint_qdd = math.concatenate(qdd_cols, axis=-1)
-        else:
-            joint_qdd = math.factory.zeros(batch_shape + (0,))
-
-        if self.frame_velocity_representation == Representations.MIXED_REPRESENTATION:
-            Xm = math.adjoint_mixed(base_transform)
-            base_vel_mixed = math.mxv(Xm, base_velocity_body)
-            Xm_dot = math.adjoint_mixed_derivative(base_transform, base_vel_mixed)
-            base_acc = math.mxv(Xm, a_base) + math.mxv(Xm_dot, base_velocity_body)
-        elif (
-            self.frame_velocity_representation
-            == Representations.INERTIAL_FIXED_REPRESENTATION
-        ):
-            X = math.adjoint(base_transform)
-            base_vel_inertial = math.mxv(X, base_velocity_body)
-            X_dot = math.adjoint_derivative(base_transform, base_vel_inertial)
-            base_acc = math.mxv(X, a_base) + math.mxv(X_dot, base_velocity_body)
-        else:
-            base_acc = a_base
-
-        return math.concatenate([base_acc, joint_qdd], axis=-1)
-
-    def _get_joints_chain_cached(self, frame: str) -> tuple[Joint, ...]:
-        """Return the root->frame chain and cache its static joint sequence."""
-        cached_chain = self._joint_chain_cache.get(frame)
-        if cached_chain is not None:
-            return cached_chain
-
-        if frame not in self.model.links and frame not in self.model.frames:
-            raise ValueError(f"{frame} is not in the robot model.")
-
-        chain_reversed: list[Joint] = []
-        current = frame
-        while current != self.root_link:
-            joint = self._joint_by_child.get(current)
-            if joint is None:
-                raise ValueError(
-                    f"Unable to find a chain from {self.root_link} to {frame}."
-                )
-            chain_reversed.append(joint)
-            current = joint.parent
-
-        chain = tuple(reversed(chain_reversed))
-        self._joint_chain_cache[frame] = chain
-        return chain
-
-    def _compute_chain_homogeneous_traversal(
-        self,
-        frame: str,
-        base_transform: npt.ArrayLike,
-        joint_positions: npt.ArrayLike,
-    ) -> ChainTraversal:
-        """Traverse root->frame once and cache every intermediate transform."""
-        chain = self._get_joints_chain_cached(frame)
-        if not chain:
-            return ChainTraversal(
-                joints=chain,
-                root_to_joint=(),
-                root_to_target=base_transform,
-            )
-
-        zero_q = self._default_joint_value(
-            joint_positions=joint_positions,
-            fallback=base_transform[..., 0, 0],
+        a_base = a[0] + math.mxv(math.adjoint_mixed_inverse(H), math.as_vector(g))
+        nu_dot_base = math.mxv(adjoint(H), a_base) + math.mxv(
+            adjoint_derivative(H, nu_base), v[0]
         )
-        current = base_transform
-        root_to_joint: list[ArrayLike] = [None] * len(chain)
-        for idx, joint in enumerate(chain):
-            q = joint_positions[..., joint.idx] if joint.idx is not None else zero_q
-            current = current @ joint.homogeneous(q=q)
-            root_to_joint[idx] = current
-
-        return ChainTraversal(
-            joints=chain,
-            root_to_joint=tuple(root_to_joint),
-            root_to_target=current,
-        )
-
-    def _compute_tree_homogeneous_traversal(
-        self,
-        base_transform: npt.ArrayLike,
-        joint_positions: npt.ArrayLike,
-    ) -> tuple[ArrayLike, ...]:
-        """Traverse the full tree once and cache root->link transforms."""
-        root_to_link: list[ArrayLike] = [None] * self._node_count
-        root_to_link[self._root_index] = base_transform
-
-        zero_q = self._default_joint_value(
-            joint_positions=joint_positions,
-            fallback=base_transform[..., 0, 0],
-        )
-        for idx in self._node_indices:
-            if idx == self._root_index:
-                continue
-
-            parent_idx = self._parent_indices[idx]
-            joint = self._joints_per_node[idx]
-            if joint is None:
-                root_to_link[idx] = root_to_link[parent_idx]
-                continue
-
-            q = joint_positions[..., joint.idx] if joint.idx is not None else zero_q
-            root_to_link[idx] = root_to_link[parent_idx] @ joint.homogeneous(q=q)
-
-        return tuple(root_to_link)
-
-    def _joints_jacobian_from_traversal(
-        self,
-        traversal: ChainTraversal,
-        joint_positions: npt.ArrayLike,
-    ) -> npt.ArrayLike:
-        """Build a joint Jacobian from cached chain transforms."""
-        batch_size = (
-            joint_positions.shape[:-1] if len(joint_positions.shape) >= 2 else ()
-        )
-        if self.NDoF == 0:
-            return self.math.factory.zeros(batch_size + (6, 0))
-
-        L_H_B = self.math.homogeneous_inverse(traversal.root_to_target)
-        cols: list = [None] * self.NDoF
-        for joint, B_H_j in zip(traversal.joints, traversal.root_to_joint):
-            if joint.idx is None:
-                continue
-            L_H_j = L_H_B @ B_H_j
-            S = joint.motion_subspace()
-            cols[joint.idx] = self.math.adjoint(L_H_j) @ S
-
-        zero_col = self.math.factory.zeros(batch_size + (6, 1))
-        cols = [zero_col if col is None else col for col in cols]
-        return self.math.concatenate(cols, axis=-1)
-
-    def _default_joint_value(
-        self, joint_positions: npt.ArrayLike, fallback: npt.ArrayLike | None = None
-    ) -> npt.ArrayLike:
-        """Return a zero scalar/vector matching the joint position batch shape."""
-        if joint_positions.shape[-1] > 0:
-            return self.math.zeros_like(joint_positions[..., 0])
-        if fallback is not None:
-            return self.math.zeros_like(fallback)
-        if len(joint_positions.shape) >= 2:
-            return self.math.factory.zeros(joint_positions.shape[:-1])
-        return self.math.factory.zeros(())
-
-    def _convert_to_arraylike(self, *args):
-        """Convert inputs to ArrayLike if they are not already.
-        Args:
-            *args: Input arguments to be converted.
-        Returns:
-            Converted arguments as ArrayLike.
-        """
-        if not args:
-            raise ValueError("At least one argument is required")
-
-        converted = []
-        for arg in args:
-            if isinstance(arg, ArrayLike):
-                converted.append(arg)
-            else:
-                converted.append(self.math.asarray(arg))
-        return converted[0] if len(converted) == 1 else converted
-
-    def set_root_link(self, model: Model) -> None:
-        """Update the robot model to use a different root link.
-
-        Call this *after* rebuilding the model via
-        ``Model.build(factory, joints_name_list, root_link=new_root)``.
-
-        Args:
-            model (Model): pre-built model with the desired root link.
-        """
-        self.model = model
-        self.NDoF = model.NDoF
-        self.root_link = model.tree.root
-        self._prepare_tree_cache()
-
-    def _prepare_tree_cache(self) -> None:
-        """Pre-compute static tree data so the dynamic algorithms avoid repeated Python work."""
-        nodes = list(self.model.tree)
-        node_count = len(nodes)
-        self._node_names = tuple(node.name for node in nodes)
-        self._node_indices = tuple(range(node_count))
-        self._rev_node_indices = tuple(reversed(self._node_indices))
-        self._parent_indices = [-1] * node_count
-        self._joint_indices_per_node: list[int | None] = [None] * node_count
-        self._motion_subspaces: list[npt.ArrayLike] = [None] * node_count
-        self._spatial_inertias: list[npt.ArrayLike] = [None] * node_count
-        self._joints_per_node: list[Joint | None] = [None] * node_count
-        self._joint_index_to_node: dict[int, int] = {}
-        self._joint_by_child: dict[str, Joint] = {}
-        self._joint_chain_cache: dict[str, tuple[Joint, ...]] = {
-            self.root_link: tuple()
-        }
-
-        for idx, node in enumerate(nodes):
-            link, joint, parent_link = node.get_elements()
-            self._joints_per_node[idx] = joint
-            self._spatial_inertias[idx] = link.spatial_inertia()
-            parent_idx = (
-                self.model.tree.get_idx_from_name(parent_link.name)
-                if parent_link is not None
-                else -1
-            )
-            self._parent_indices[idx] = parent_idx
-            if joint is None:
-                self._motion_subspaces[idx] = self._root_motion_subspace
-                self._joint_indices_per_node[idx] = None
-            else:
-                self._motion_subspaces[idx] = joint.motion_subspace()
-                self._joint_indices_per_node[idx] = joint.idx
-                if joint.idx is not None:
-                    self._joint_index_to_node[int(joint.idx)] = idx
-                # Use parent_arc from the tree so reversed joints are handled correctly.
-                self._joint_by_child[link.name] = joint
-
-        # Add joints whose child is a frame (frames are not tree nodes).
-        for joint in self.model.joints.values():
-            if joint.child in self.model.frames:
-                self._joint_by_child[joint.child] = joint
-
-        self._root_index = self.model.tree.get_idx_from_name(self.root_link)
-        self._node_count = node_count
+        return math.concatenate([nu_dot_base, *q_ddot])

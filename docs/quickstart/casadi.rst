@@ -85,10 +85,9 @@ Build optimization problems symbolically:
     M_sym = M_fun(w_H_b_sym, joints_sym)
     
     # Build symbolic expressions
-    M_det = cs.det(M_sym)
     M_trace = cs.trace(M_sym)
-    
-    print(f"Determinant (symbolic):\n{M_det}")
+    trace_fun = cs.Function('trace', [w_H_b_sym, joints_sym], [M_trace])
+    print(f"Trace: {trace_fun(w_H_b, joints)}")
 
 
 Optimization Problem
@@ -101,21 +100,25 @@ Setup a trajectory optimization problem:
     import casadi as cs
     
     # Variables
-    q_sym = cs.SX.sym('q', len(joints_name_list))
-    q_dot_sym = cs.SX.sym('q_dot', len(joints_name_list))
-    
-    # Objective: minimize energy
-    M_fun = kinDyn.mass_matrix_fun()
-    M = M_fun(np.eye(4), q_sym)
-    
-    kinetic_energy = 0.5 * cs.mtimes(q_dot_sym.T, cs.mtimes(M[:6, :6], q_dot_sym))
-    
-    # Create optimization problem
     opti = cs.Opti()
-    opti.minimize(kinetic_energy)
+    q = opti.variable(len(joints_name_list))
+    q_dot = opti.variable(len(joints_name_list))
+    
+    # Objective: minimize the kinetic energy, with a fixed base
+    M_fun = kinDyn.mass_matrix_fun()
+    M = M_fun(np.eye(4), q)
+    opti.minimize(0.5 * q_dot.T @ M[6:, 6:] @ q_dot)
     
     # Add constraints...
     # Solve...
+
+**Expand the problem.** When the ``_fun()`` functions are called in a problem made of ``cs.MX`` symbols, such as the variables of ``cs.Opti``, the ``expand`` option turns it into a single ``cs.SX`` expression:
+
+.. code-block:: python
+
+    opti.solver('ipopt', {'expand': True})
+
+The iterations are usually much faster, and the constraints sparser, but the problem takes longer to build. It is worth it when there are many iterations, or when the problem is solved many times, as in MPC. It does not work if the problem contains functions without a ``cs.SX`` version, such as a ``cs.Callback``.
 
 
 Inverse Kinematics
@@ -141,6 +144,23 @@ adam provides an IK solver for CasADi:
     # Solve
     ik.solve()
     w_H_b_sol, q_sol = ik.get_solution()
+
+The rotation of a target can have its own weight and error measure:
+
+.. code-block:: python
+
+    from adam.casadi.inverse_kinematics import RotationError
+
+    ik.add_target_pose(
+        'l_hand',
+        weight=10.0,
+        rotation_weight=1.0,
+        rotation_error=RotationError.GEODESIC,
+    )
+
+``RotationError.CHORDAL``, the default, is ``2 (1 - cos(theta))``, while
+``RotationError.GEODESIC`` is the squared angle ``theta^2``. They agree for small errors.
+Call ``ik.reset()`` before solving for an unrelated motion, to discard the warm start.
 
 
 Tips and Tricks
@@ -183,6 +203,7 @@ Load models from MuJoCo for symbolic optimization:
 .. code-block:: python
 
     import mujoco
+    import numpy as np
     from robot_descriptions.loaders.mujoco import load_robot_description
     from adam.casadi import KinDynComputations
     import casadi as cs
@@ -198,13 +219,13 @@ Load models from MuJoCo for symbolic optimization:
     opti = cs.Opti()
     joints = opti.variable(kinDyn.NDoF)
     
-    w_H_b = cs.SX.eye(4)
+    w_H_b = np.eye(4)
     M_fun = kinDyn.mass_matrix_fun()
     M = M_fun(w_H_b, joints)
     
     # Add constraints using dynamics
     opti.minimize(cs.trace(M))
-    opti.subject_to(cs.fabs(joints) <= 1.0)
+    opti.subject_to(opti.bounded(-1.0, joints, 1.0))
     opti.solver('ipopt')
     sol = opti.solve()
 
