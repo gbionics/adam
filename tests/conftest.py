@@ -385,3 +385,35 @@ def to_numpy(x):
     if x.device.type == "cuda":
         x = x.cpu()
     return x.detach().numpy()
+
+
+INERTIAL = """<inertial><mass value="1"/>
+<inertia ixx="1" iyy="1" izz="1" ixy="0" ixz="0" iyz="0"/></inertial>"""
+
+
+def two_link_urdf(
+    joint_type="revolute",
+    limit='<limit lower="-1" upper="2" effort="3" velocity="4"/>',
+    visual="",
+    joint_origin='<origin xyz="0 0 1"/>',
+    child="child",
+    extra="",
+) -> str:
+    """Small robot for the cases that the other robots do not include."""
+    return f"""<robot name="robot">{extra}
+    <link name="base">{INERTIAL}{visual}</link>
+    <link name="{child}">{INERTIAL}</link>
+    <joint name="joint" type="{joint_type}">
+      <parent link="base"/><child link="{child}"/>{joint_origin}
+      <axis xyz="0 1 0"/>{limit}
+    </joint></robot>"""
+
+
+@pytest.fixture
+def usd_stage():
+    """Stage of a robot with a link name that is invalid in USD."""
+    pytest.importorskip("pxr")
+    from adam.model.conversions.usd import model_to_usd_stage
+    from adam.numpy import KinDynComputations
+
+    return model_to_usd_stage(KinDynComputations(two_link_urdf(child="child-1")).model)

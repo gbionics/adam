@@ -124,3 +124,9 @@ def test_model_to_usd_preserves_the_joint_axis_in_double_precision(tmp_path):
 
     axis = KinDynComputations.from_usd(usd_path).model.joints["joint"].axis
     np.testing.assert_allclose(axis, model.joints["joint"].axis, rtol=0, atol=1e-15)
+
+
+def test_usd_conversion_preserves_names_invalid_in_usd(usd_stage):
+    model = KinDynComputations.from_usd_stage(usd_stage).model
+    assert set(model.links) == {"base", "child-1"}
+    assert model.actuated_joints == ["joint"]

@@ -3,11 +3,14 @@ from __future__ import annotations
 import pathlib
 from dataclasses import dataclass
 
+import casadi as cs
 import mujoco
 import numpy as np
 import pytest
+from conftest import two_link_urdf
 from scipy.spatial.transform import Rotation as R
 
+from adam.casadi import KinDynComputations as CasadiKinDyn
 from adam.model.abc_factories import Pose
 from adam.model.visuals import EmbeddedMeshVisualGeometry
 from adam.numpy import KinDynComputations
@@ -1126,3 +1129,68 @@ def test_visualizer_raises_clear_error_without_viser(monkeypatch):
 
     with pytest.raises(ImportError, match="adam-robotics\\[visualization\\]"):
         Visualizer(kindyn)
+
+
+def test_usd_visuals_skip_inherited_guides_and_empty_meshes(usd_stage):
+    from pxr import UsdGeom
+
+    group = UsdGeom.Xform.Define(usd_stage, "/Robot/base/collisions")
+    group.CreatePurposeAttr("guide")
+    UsdGeom.Sphere.Define(usd_stage, "/Robot/base/collisions/sphere")
+    UsdGeom.Mesh.Define(usd_stage, "/Robot/base/empty")
+    links = KinDynComputations.from_usd_stage(usd_stage).model.links
+    assert links["base"].visuals == []
+
+
+def test_usd_visuals_use_the_material_color(usd_stage):
+    from pxr import Sdf, UsdGeom, UsdShade
+
+    def add_visual(name, display_color=None):
+        sphere = UsdGeom.Sphere.Define(usd_stage, f"/Robot/base/{name}")
+        if display_color is not None:
+            sphere.CreateDisplayColorAttr([display_color])
+        return sphere.GetPrim()
+
+    def bind_material(prim, connect_to_texture=False):
+        material = UsdShade.Material.Define(usd_stage, f"/{prim.GetName()}_material")
+        shader = UsdShade.Shader.Define(usd_stage, material.GetPath().AppendChild("s"))
+        shader.CreateIdAttr("UsdPreviewSurface")
+        shader.CreateInput("opacity", Sdf.ValueTypeNames.Float).Set(0.5)
+        diffuse = shader.CreateInput("diffuseColor", Sdf.ValueTypeNames.Color3f)
+        if connect_to_texture:
+            texture = UsdShade.Shader.Define(
+                usd_stage, material.GetPath().AppendChild("texture")
+            )
+            texture.CreateIdAttr("UsdUVTexture")
+            diffuse.ConnectToSource(
+                texture.CreateOutput("rgb", Sdf.ValueTypeNames.Float3)
+            )
+        else:
+            color = material.CreateInput("color", Sdf.ValueTypeNames.Color3f)
+            color.Set((0.21404114, 0.0, 1.0))  # Linear value of sRGB (0.5, 0, 1).
+            diffuse.ConnectToSource(color)
+        material.CreateSurfaceOutput().ConnectToSource(
+            shader.CreateOutput("surface", Sdf.ValueTypeNames.Token)
+        )
+        UsdShade.MaterialBindingAPI.Apply(prim).Bind(material)
+
+    bind_material(add_visual("material", display_color=(0, 1, 0)))
+    bind_material(add_visual("texture", display_color=(0, 1, 0)), True)
+    add_visual("display_color", display_color=(0, 1, 0))
+    add_visual("no_color")
+
+    kindyn = KinDynComputations.from_usd(usd_stage)
+    materials = {v.name: v.material for v in kindyn.model.links["base"].visuals}
+    assert materials["material"].rgba == pytest.approx((0.5, 0, 1, 0.5), abs=1e-6)
+    assert materials["texture"].rgba == (0, 1, 0, 1)
+    assert materials["display_color"].rgba == (0, 1, 0, 1)
+    assert materials["no_color"] is None
+
+
+def test_visualizer_accepts_casadi_column_vectors():
+    pytest.importorskip("viser")
+    visualizer = Visualizer(CasadiKinDyn(two_link_urdf()), port=8097)
+    try:
+        visualizer.update(cs.DM.eye(4), cs.DM([0.1]))
+    finally:
+        visualizer.close()

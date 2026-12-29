@@ -1,10 +1,11 @@
 import casadi as cs
 import numpy as np
 import pytest
-from conftest import RobotCfg, State, compute_idyntree_values
+from conftest import RobotCfg, State, compute_idyntree_values, two_link_urdf
 
 from adam.casadi import KinDynComputations
 from adam.model.conversions.idyntree import to_idyntree_model
+from adam.numpy import KinDynComputations as NumpyKinDyn
 
 
 @pytest.fixture(scope="module")
@@ -265,3 +266,10 @@ def test_to_idyntree_solid_shape_preserves_material_color():
     assert shape.isMaterialSet()
     color = shape.getMaterial().color()
     assert [color[i] for i in range(4)] == pytest.approx([1.0, 0.25, 0.5, 0.75])
+
+
+def test_idyntree_conversion_enables_the_limits():
+    model = to_idyntree_model(NumpyKinDyn(two_link_urdf()).model)
+    joint = model.getJoint(0)
+    assert joint.hasPosLimits()
+    assert (joint.getMinPosLimit(0), joint.getMaxPosLimit(0)) == (-1, 2)
