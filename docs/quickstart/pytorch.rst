@@ -263,6 +263,8 @@ Always remember: batch dimension is **first**
 Performance Tips
 ----------------
 
+**Use CUDA graphs for repeated computations:** on NVIDIA GPUs they make simulations and trainings several times faster. See :doc:`../guides/cuda_graphs`.
+
 **Use float64 for stability (recommended):**
 
 .. code-block:: python

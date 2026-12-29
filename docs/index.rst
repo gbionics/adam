@@ -83,6 +83,7 @@ BSD 3-Clause License – `view license <https://choosealicense.com/licenses/bsd-
 
    guides/concepts
    guides/backend_selection
+   guides/cuda_graphs
    guides/visualization
    guides/mujoco
    guides/usd
