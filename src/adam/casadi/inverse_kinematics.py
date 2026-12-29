@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import dataclasses
 from enum import Enum, auto
-from typing import Any
+from typing import Any, Final
 
 import casadi as cs
 import numpy as np
@@ -12,6 +12,8 @@ from adam.casadi.computations import KinDynComputations
 
 # Opti parameters must be finite. The solvers consider unbounded a value this large.
 _INFINITE_BOUND = 1e20
+
+DEFAULT_SOLVER_SETTINGS: Final = {"expand": True, "ipopt": {"print_level": 0}}
 
 
 class TargetType(Enum):
@@ -83,7 +85,10 @@ class InverseKinematics:
                 USD stage/dict as accepted by KinDynComputations.
             joints_list (list[str]): List of joint names.
             joint_limits_active (bool, optional): If True, enforces joint limits. Defaults to True.
-            solver_settings (dict[str, Any] | None, optional): Settings for the solver. Defaults to None.
+            solver_settings (dict[str, Any] | None, optional): Settings for the solver. Defaults to
+                ``DEFAULT_SOLVER_SETTINGS``, which expand the problem to ``cs.SX``: it is faster to
+                solve, but the custom costs and constraints must support it, thus they cannot use a
+                ``cs.Callback``.
         """
         self.kd = KinDynComputations(model_path, joints_list)
         self._forward_kinematics_functions: dict[tuple[str, str], cs.Function] = {}
@@ -107,7 +112,7 @@ class InverseKinematics:
         self._joint_limits: tuple[cs.MX, cs.MX] | None = None
         self.set_default_joint_limit_constraints()
 
-        self.opti.solver("ipopt", solver_settings or {"ipopt": {"print_level": 0}})
+        self.opti.solver("ipopt", solver_settings or DEFAULT_SOLVER_SETTINGS)
 
     def _forward_kinematics_function(self, frame: str) -> cs.Function:
         key = (self.kd.model.tree.root, frame)
