@@ -1,8 +1,10 @@
 name: Read the Docs
 on:
-  pull_request_target:
+  # GitHub restricts pull_request_target on public repositories.
+  pull_request:
     types:
       - opened
+      - reopened
     # Execute this action only on PRs that touch
     # documentation files.
     # paths:
@@ -13,6 +15,8 @@ permissions:
 
 jobs:
   documentation-links:
+    # The token of the pull requests from forks cannot edit their description.
+    if: github.event.pull_request.head.repo.full_name == github.repository
     runs-on: ubuntu-latest
     steps:
       - uses: readthedocs/actions/preview@v1
