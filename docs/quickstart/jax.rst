@@ -186,6 +186,15 @@ Tips and Tricks
     from jax import config
     config.update("jax_enable_x64", True)
 
+**In 32-bit precision on a GPU, ask for accurate matrix products.** On recent NVIDIA GPUs JAX by default multiplies 32-bit matrices with a reduced precision, of about three digits. The largest error of the mass matrix of iCub, whose largest element is 33, goes from 1e-3 to 7e-6 with:
+
+.. code-block:: python
+
+    from jax import config
+    config.update("jax_default_matmul_precision", "highest")
+
+Set it before the functions are compiled. It matters most in simulations with stiff contacts and when solving linear systems.
+
 **Disable JIT temporarily for debugging:**
 
 .. code-block:: python
