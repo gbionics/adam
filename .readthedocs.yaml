@@ -33,5 +33,10 @@ sphinx:
 python:
   install:
     - requirements: docs/requirements.txt
+    # Document the code of the branch, not the version released on PyPI.
+    - method: pip
+      path: .
+      extra_requirements:
+        - all
 
 formats: all
