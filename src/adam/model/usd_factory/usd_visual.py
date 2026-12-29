@@ -4,7 +4,7 @@ from typing import Any
 
 import numpy as np
 import trimesh
-from pxr import Usd, UsdGeom
+from pxr import Usd, UsdGeom, UsdShade
 from scipy.linalg import polar
 from scipy.spatial.transform import Rotation
 
@@ -36,7 +36,47 @@ _VISUAL_SCHEMAS = (
 )
 
 
+def _linear_to_srgb(color: np.ndarray) -> np.ndarray:
+    color = np.clip(color, 0.0, 1.0)
+    return np.where(
+        color <= 0.0031308, 12.92 * color, 1.055 * color ** (1 / 2.4) - 0.055
+    )
+
+
+def _shader_value(shader: UsdShade.Shader, name: str) -> Any:
+    """Value of a shader input, None if it is not authored or comes from a texture."""
+    shader_input = shader.GetInput(name)
+    if not shader_input:
+        return None
+    # The value can be authored on the material and connected to the shader.
+    attributes = shader_input.GetValueProducingAttributes()
+    if not attributes or not UsdShade.Input.IsInput(attributes[0]):
+        return None
+    return attributes[0].Get()
+
+
+def _preview_surface(prim: Usd.Prim) -> VisualMaterial | None:
+    """Color of the ``UsdPreviewSurface`` bound to a prim."""
+    material, _ = UsdShade.MaterialBindingAPI(prim).ComputeBoundMaterial()
+    if not material:
+        return None
+    shader = material.ComputeSurfaceSource()[0]
+    if not shader or shader.GetIdAttr().Get() != "UsdPreviewSurface":
+        return None
+    color = _shader_value(shader, "diffuseColor")
+    if color is None:
+        return None
+    opacity = _shader_value(shader, "opacity")
+    # The colors of the shaders are linear, the ones of the visuals are sRGB.
+    rgb = _linear_to_srgb(np.array(color, dtype=float)).tolist()
+    return VisualMaterial((*rgb, 1.0 if opacity is None else opacity))
+
+
 def _material(prim: Usd.Prim) -> VisualMaterial | None:
+    """Color of the bound material, or the display color without one."""
+    material = _preview_surface(prim)
+    if material is not None:
+        return material
     gprim = UsdGeom.Gprim(prim)
     colors = gprim.GetDisplayColorAttr().Get()
     if not colors:
