@@ -59,6 +59,7 @@ test = [
   "tinyobjloader==2.0.0rc13",
   "robot_descriptions",
   "pytest",
+  "pytest-xdist",
   "icub-models",
   "requests",
 ]

@@ -33,6 +33,7 @@ robot_descriptions = "*"
 viser = ">=1.0"
 requests = "*"
 pytest = "*"
+pytest-xdist = "*"
 
 [pypi-dependencies]
 # TODO: move casadi and liecasadi to conda-forge when it has casadi >=3.8.2.

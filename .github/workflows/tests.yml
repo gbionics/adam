@@ -74,4 +74,4 @@ jobs:
         if: env.UPDATE_DEPENDENCIES == 'true'
         run: pixi update -e ${{ matrix.environment }}
       - name: Test with pytest
-        run: pixi run --locked -e ${{ matrix.environment }} test
+        run: pixi run --locked -e ${{ matrix.environment }} test -n auto --dist worksteal

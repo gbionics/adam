@@ -59,6 +59,7 @@ This installs adam in editable mode, with all the backends, the model interfaces
 .. code-block:: bash
 
     pixi shell                      # Activate the default environment
+    pixi run test -n 4              # Run the tests in 4 parallel processes
     pixi run -e pypi-py312 test     # Test with the dependencies from PyPI
     pixi run docs                   # Build the documentation in docs/_build
     pixi run format                 # Format the code
