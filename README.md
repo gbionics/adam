@@ -221,6 +221,8 @@ Use `pytorch.KinDynComputations` to process also multiple configurations.
 import adam
 from adam.pytorch import KinDynComputations
 import icub_models
+import numpy as np
+import torch
 
 # if you want to icub-models
 model_path = icub_models.get_model_file("iCubGazeboV2_5")
@@ -248,6 +250,9 @@ joints_batch = torch.tensor(np.tile(joints, (num_samples, 1)), dtype=torch.float
 M = kinDyn.mass_matrix(w_H_b_batch, joints_batch)
 w_H_f = kinDyn.forward_kinematics('frame_name', w_H_b_batch, joints_batch)
 ```
+
+> [!TIP]
+> On NVIDIA GPUs, CUDA graphs make repeated computations several times faster. See the [guide](docs/guides/cuda_graphs.rst).
 
 ### MuJoCo
 
@@ -393,38 +398,9 @@ kindyn = KinDynComputations.from_mujoco_model(mj_model)
 kindyn = KinDynComputations.from_usd("robot.usd", robot_prim_path="/Robot")
 ```
 
-Batched visualization is available through the same `ModelHandle` API by passing
-`num_instances` to `add_model()`. The model is rendered with viser batched meshes,
-and each `update()` call accepts base transforms with shape `(B, 4, 4)` and joint
-positions with shape `(B, N)`:
-
-```python
-num_instances = 16
-robot = visualizer.add_model(
-    kindyn,
-    root_name="/g1_batch",
-    num_instances=num_instances,
-)
-
-w_H_b = np.repeat(np.eye(4)[None, :, :], num_instances, axis=0)
-q = np.zeros((num_instances, kindyn.NDoF))
-robot.update(w_H_b, q)
-```
-
-For a ready-to-run MuJoCo example with a batch of Unitree G1 robots:
-
-```bash
-python examples/visualization/visualize_g1_batch.py
-```
-
-The batched example animates `left_hip_pitch_joint` by default with a phase offset
-per instance. Frames and joint sliders are scalar-model conveniences and are not
-enabled for batched models.
-
 Examples are available in:
 
 - `examples/visualization/visualize_mujoco.py`
-- `examples/visualization/visualize_g1_batch.py`
 - `examples/visualization/visualize_usd.py`
 - `examples/visualization/visualize_multi_robot.py`
 - `examples/visualization/visualize_urdf.py`
@@ -449,7 +425,7 @@ adam re-roots the kinematic tree internally by reversing the joints along the pa
 > **Joint serialization is independent of the floating base.** The order of joints in the `joints` vector is fixed by `joints_name_list` at construction time and never changes — only the *base state* inputs (`w_H_b` and base velocity) reflect the new floating base.
 
 > [!NOTE]
-> `root_link` must be a **link** name, not a frame name. Passing a frame name raises a `ValueError` listing valid link names. Frames remain valid as targets for forward kinematics and Jacobians.
+> `root_link` can be the name of a link or of a frame, i.e. a massless link attached with a fixed joint. An unknown name raises a `ValueError`.
 
 ### Inverse Kinematics
 
@@ -480,15 +456,18 @@ print("Base pose:\n", w_H_b_sol)
 print("Joint values:\n", q_sol)
 ```
 
+The rotation of a target can have its own weight (`rotation_weight`) and error measure (`rotation_error`). Call `ik.reset()` to discard the last solution before solving for an unrelated motion.
+
 ## 📚 Features
 
 - **Kinematics**: Forward kinematics, Jacobians (frame and base)
 - **Dynamics**: Mass matrix, Coriolis/centrifugal forces and gravity, Inverse dynamics, Articulated body algorithm
 - **Centroidal**: Centroidal momentum matrix and derivatives
+- **Inverse kinematics**: Position, rotation and pose targets with CasADi
 - **Configurable floating base**: Any link can be set as the floating base
 - **Differentiation**: Get gradients, Jacobians, and Hessians automatically
 - **Symbolic**: Build computation graphs with CasADi for optimization
-- **Batched**: Process multiple configurations in parallel with PyTorch
+- **Batched**: Process multiple configurations in parallel with PyTorch and JAX
 - **Visualization**: Render URDF, MuJoCo, and USD robot models with viser
 
 ## 📖 Documentation

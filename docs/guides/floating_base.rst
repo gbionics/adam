@@ -67,9 +67,8 @@ numerically equivalent to iDynTree's ``setFloatingBase`` API.
 
 .. note::
 
-    ``root_link`` must be a **link** name, not a frame name.  In URDF models,
-    frames are represented as zero-mass fixed-joint children and are not valid
-    floating bases.  Use the parent link of the frame instead.
+    ``root_link`` can be the name of a link or of a frame, i.e. a massless link attached
+    with a fixed joint. An unknown name raises a ``ValueError``.
 
 Joint serialization is independent of the floating base
 --------------------------------------------------------
