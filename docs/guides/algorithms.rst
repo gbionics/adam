@@ -369,6 +369,6 @@ References
 
 .. [F] \R. Featherstone, *Rigid Body Dynamics Algorithms*, Springer, 2008. `DOI <https://doi.org/10.1007/978-1-4899-7560-7>`__
 .. [O] \D. E. Orin, A. Goswami, S.-H. Lee, *Centroidal dynamics of a humanoid robot*, Autonomous Robots, 2013. `DOI <https://doi.org/10.1007/s10514-013-9341-4>`__
-.. [L] \G. L'Erario, *Optimization and Control Methods for Jet Powered Aerial Humanoid Robotics*, PhD thesis, University of Manchester, 2023, section 1.2. `PDF <https://pure.manchester.ac.uk/ws/portalfiles/portal/356236474/FULL_TEXT.PDF>`__
+.. [L] \G. L'Erario, *Optimization and Control Methods for Jet Powered Aerial Humanoid Robotics*, PhD thesis, University of Manchester, 2023, section 1.2. `PDF <https://pure.manchester.ac.uk/ws/portalfiles/portal/356236474/FULL_TEXT.PDF>`__, `GitHub <https://github.com/Giulero/lerario-phd-thesis>`__
 
 The conventions are the ones of the `iDynTree theory <https://github.com/gbionics/idyntree/blob/master/doc/theory.md>`_ and of S. Traversaro, *Modelling, Estimation and Identification of Humanoid Robots Dynamics*, PhD thesis, 2017 (`PDF <https://traversaro.github.io/traversaro-phd-thesis/traversaro-phd-thesis.pdf>`__). The symbols of the recursions, such as :math:`S_i`, :math:`p(i)` and :math:`p^A_i`, are the ones of Featherstone.
