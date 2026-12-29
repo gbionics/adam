@@ -33,10 +33,16 @@ def _pose_to_matrix(origin: Pose) -> np.ndarray:
     return transform
 
 
-def _move(handle: Any, transform: np.ndarray) -> None:
-    rotation = Rotation.from_matrix(transform[:3, :3])
-    handle.wxyz = rotation.as_quat(scalar_first=True)
-    handle.position = transform[:3, 3]
+def _move(handles: list[Any], transforms: list[np.ndarray]) -> None:
+    """Convert all the rotations together: one at a time is much slower."""
+    if not handles:
+        return
+    stacked = np.stack(transforms)
+    rotations = Rotation.from_matrix(stacked[:, :3, :3])
+    quaternions = rotations.as_quat(scalar_first=True)
+    for handle, wxyz, position in zip(handles, quaternions, stacked[:, :3, 3]):
+        handle.wxyz = wxyz
+        handle.position = position
 
 
 def _color_and_opacity(visual: Visual, default: Color) -> tuple[Color, float | None]:
@@ -148,10 +154,13 @@ class ModelHandle:
             self._current_base_transform, self._current_joint_positions
         )
         poses = {name: to_numpy(pose) for name, pose in poses.items()}
-        for link, handle in self._frame_handles.items():
-            _move(handle, poses[link])
-        for (link, i), handle in self._visual_handles.items():
-            _move(handle, poses[link] @ self._visual_origins[link, i])
+        frames = [poses[link] for link in self._frame_handles]
+        visuals = [
+            poses[link] @ self._visual_origins[link, i]
+            for link, i in self._visual_handles
+        ]
+        handles = [*self._frame_handles.values(), *self._visual_handles.values()]
+        _move(handles, frames + visuals)
 
     def add_joint_sliders(
         self,
