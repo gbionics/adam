@@ -82,6 +82,7 @@ BSD 3-Clause License – `view license <https://choosealicense.com/licenses/bsd-
    :caption: Guides:
 
    guides/concepts
+   guides/algorithms
    guides/backend_selection
    guides/cuda_graphs
    guides/visualization

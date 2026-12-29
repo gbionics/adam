@@ -20,14 +20,14 @@ The robot dynamics are described by the standard equations of motion for floatin
 
 .. math::
 
-    M(q) \dot{\nu} + C(q, \nu) + g(q) = \tau + J^T(q) f_{ext}
+    M(q) \dot{\nu} + C(q, \nu) \nu + g(q) = \begin{bmatrix} 0 \\ \tau \end{bmatrix} + J^T(q) f_{ext}
 
 where:
 
 - :math:`M(q)` is the mass matrix
-- :math:`C(q, \nu)` are Coriolis and centrifugal effects
+- :math:`C(q, \nu) \nu` are Coriolis and centrifugal effects
 - :math:`g(q)` is the gravity term
-- :math:`\tau` are the generalized forces/torques
+- :math:`\tau` are the joint torques/forces
 - :math:`J(q)` is the Jacobian matrix of the frame on which external wrenches act
 - :math:`f_{ext}` are external wrenches (forces/torques)
 - :math:`q` = [w_H_b, joints] is the configuration
@@ -59,7 +59,7 @@ Expressed as ``Representations.BODY_FIXED_REPRESENTATION``:
 
 .. math::
 
-    {}^{B}\mathrm{v}_{A,B} = \begin{bmatrix} {}^{B}v_{B} \\ {}^{B}\omega_{A,B} \end{bmatrix} = \begin{bmatrix} {}^{B}R_{A} {}^{A}\dot{o}_{B} \\ ({}^{A}R_{B}^{\top} \dot{{}^{B}R_{A}})^{\vee} \end{bmatrix}
+    {}^{B}\mathrm{v}_{A,B} = \begin{bmatrix} {}^{B}v_{B} \\ {}^{B}\omega_{A,B} \end{bmatrix} = \begin{bmatrix} {}^{B}R_{A} {}^{A}\dot{o}_{B} \\ ({}^{A}R_{B}^{\top} \dot{{}^{A}R_{B}})^{\vee} \end{bmatrix}
 
 Both linear and angular velocities are expressed in the **base frame** coordinates.
 This is the "body-fixed" frame representation.
@@ -119,11 +119,12 @@ The inertia matrix relating generalized forces to generalized accelerations:
 
 .. math::
 
-    M(q) \dot{\nu} = \tau - h(q, \nu) - g(q)
+    M(q) \dot{\nu} = \begin{bmatrix} 0 \\ \tau \end{bmatrix} - h(q, \nu)
 
 where:
 
 - :math:`M` is symmetric and positive definite
+- :math:`h(q, \nu)` are the bias forces: Coriolis, centrifugal and gravity effects
 - Describes how joint positions affect inertia
 - Used in inverse dynamics, control design
 
@@ -172,7 +173,7 @@ The transformation from world to any frame:
 Dynamics Algorithms
 -------------------
 
-adam uses **Featherstone's Recursive Algorithms** under the hood, which compute all quantities efficiently in O(n) time where n is the number of joints.
+adam uses **Featherstone's recursive algorithms** under the hood. Their equations are in :doc:`algorithms`.
 
 **Articulated Body Algorithm (ABA)**
 
@@ -197,7 +198,7 @@ With zero accelerations it computes Coriolis, centrifugal, and gravity effects:
 
 .. math::
 
-    h(q, \nu) = C(q,\nu) + g(q) = \text{RNEA}(q, \nu, 0)
+    h(q, \nu) = C(q, \nu) \nu + g(q) = \text{RNEA}(q, \nu, 0)
 
 **Composite Rigid Body Algorithm (CRBA)**
 
