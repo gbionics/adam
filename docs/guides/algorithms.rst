@@ -48,8 +48,10 @@ Notation
      - Velocity of :math:`B` in the coordinates of :math:`A`. It is relative to the world, unless stated otherwise: :math:`{}^A \mathrm{v}_{W,B}` in iDynTree
    * - :math:`s, \dot{s}, \ddot{s}, \tau`
      - Joint positions, velocities, accelerations and torques
-   * - :math:`\nu = (v_B, \dot{s})`
-     - Velocity of the system, with :math:`v_B` in the frame :math:`E`
+   * - :math:`v_i, a_i, f_i`
+     - Velocity, acceleration and force of body :math:`i`, always in its own coordinates
+   * - :math:`\nu = ({}^E v_B, \dot{s})`
+     - Velocity of the system. Its derivative :math:`\dot{\nu} = ({}^E \dot{v}_B, \ddot{s})` contains the derivatives of the components of :math:`{}^E v_B`
    * - :math:`S_i`
      - Motion subspace of joint :math:`i`, a constant :math:`6 \times 1` vector in the child frame
    * - :math:`I_i`
@@ -189,7 +191,7 @@ where :math:`v_{F,i}` is the velocity of body :math:`i` **relative to the frame*
 
 .. note::
 
-    With the absolute velocity of body :math:`i` in place of the relative one, each column would miss a term :math:`-v_F \times J_k`. Their sum :math:`-v_F \times J \nu = -v_F \times v_F` is zero: the product :math:`\dot{J} \nu` would still be right, but not the matrix.
+    With the absolute velocity of body :math:`i` in place of the relative one, each column would miss a term :math:`-{}^F v_F \times {}^F J_k`. Their sum :math:`-{}^F v_F \times {}^F J \nu = -{}^F v_F \times {}^F v_F` is zero: the product :math:`\dot{J} \nu` would still be right, but not the matrix.
 
 Equations of Motion
 -------------------
@@ -215,8 +217,10 @@ Given the accelerations, it computes the forces producing them ([F]_, chapter 5)
 
 .. math::
 
-    v_0 = {}^B X_E \, v_B, \qquad
-    a_0 = {}^B X_E \, (\dot{v}_B - {}^E \dot{X}_B \, v_0) - {}^B g
+    v_0 &= {}^B X_E \, {}^E v_B = {}^B v_B \\
+    a_0 &= {}^B X_E \, ({}^E \dot{v}_B - {}^E \dot{X}_B \, v_0) - {}^B g
+
+The term with :math:`{}^E \dot{X}_B` comes from the derivative of :math:`{}^E v_B = {}^E X_B \, {}^B v_B`.
 
 **2. Outward pass**, for :math:`i = 1, \dots, n`:
 
@@ -238,7 +242,7 @@ Given the accelerations, it computes the forces producing them ([F]_, chapter 5)
     \tau_i &= S_i^\top f_i \\
     f_{p(i)} &\mathrel{+}= X_i^\top f_i
 
-**5. Force on the base:** :math:`f_B = {}^B X_E^\top f_0`, which is zero if the motion is feasible without other wrenches.
+**5. Force on the base:** :math:`{}^E f_B = {}^B X_E^\top f_0`, which is zero if the motion is feasible without other wrenches.
 
 The other terms of the equations of motion are special cases:
 
@@ -358,7 +362,7 @@ Given the torques, it computes the accelerations without inverting the mass matr
 
 .. math::
 
-    \dot{v}_B = {}^E X_B (a_0 + {}^B g) + {}^E \dot{X}_B \, v_0
+    {}^E \dot{v}_B = {}^E X_B (a_0 + {}^B g) + {}^E \dot{X}_B \, v_0
 
 References
 ----------
