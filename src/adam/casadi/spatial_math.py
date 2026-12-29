@@ -29,8 +29,8 @@ def _array_interface_to_numpy(x: cs.ArrayInterface) -> np.ndarray:
 class SpatialMath(_SpatialMath[cs.ArrayInterface]):
     """Spatial algebra on ``casadi.ArrayInterface``, uniformly over DM, SX and MX.
 
-    ``ArrayInterface`` implements the NumPy protocols but, being limited to two
-    dimensions, supports neither batching nor ellipsis indexing.
+    ``ArrayInterface`` implements the NumPy protocols, but it supports neither ellipsis
+    indexing nor the indexing of arrays with more than two dimensions, hence no batching.
     """
 
     xp = np
