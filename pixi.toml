@@ -1,0 +1,109 @@
+# Development environments, see "Development Install" in docs/installation.rst.
+[workspace]
+name = "adam"
+channels = ["conda-forge"]
+requires-pixi = ">=0.86"
+platforms = [
+  # The wheels of usd-exchange require glibc 2.34.
+  { name = "linux-64-cpu", subdir = "linux-64", glibc = "2.34" },
+  # Selected on the machines with an NVIDIA GPU, to install JAX and PyTorch with CUDA.
+  { name = "linux-64-cuda", subdir = "linux-64", glibc = "2.34", cuda = "12" },
+  "osx-arm64",
+  "win-64",
+]
+
+[environments]
+# The default environment has the dependencies from conda-forge, these from PyPI.
+pypi-py311 = { features = ["pypi", "py311"], no-default-feature = true }
+pypi-py312 = { features = ["pypi", "py312"], no-default-feature = true }
+docs = { features = ["docs"], no-default-feature = true }
+lint = { features = ["lint"], no-default-feature = true }
+
+[dependencies]
+python = ">=3.11,<3.13"
+numpy = ">=2.0"
+scipy = ">=1.14"
+prettytable = "*"
+trimesh = "*"
+urdfdom-py = "*"
+idyntree = ">=11.0.0"
+icub-models = "*"
+mujoco = "*"
+robot_descriptions = "*"
+viser = ">=1.0"
+requests = "*"
+pytest = "*"
+
+[pypi-dependencies]
+# TODO: move casadi and liecasadi to conda-forge when it has casadi >=3.8.2.
+adam-robotics = { path = ".", editable = true, extras = ["casadi"] }
+
+[tasks]
+test = { cmd = "pytest", default-environment = "default" }
+
+# torch.compile of PyTorch 2.12 fails on some methods of adam.
+[target.linux-64.dependencies]
+jax = "*"
+pytorch = ">=2.14"
+
+[target.linux-64.pypi-dependencies]
+urdf-usd-converter = ">=0.3.0"
+tinyobjloader = "==2.0.0rc13"
+
+# Without it, the solver prefers a newer JAX without CUDA.
+[target.linux-64-cuda.dependencies]
+jaxlib = { version = "*", build = "*cuda*" }
+
+[target.osx-arm64.dependencies]
+jax = "*"
+pytorch = ">=2.14"
+
+# urdf-usd-converter has no wheels for macOS.
+[target.osx-arm64.tasks]
+test = { cmd = "pytest --ignore=tests/test_usd.py --ignore=tests/test_usd_conversion.py", default-environment = "default" }
+
+[target.win-64.pypi-dependencies]
+urdf-usd-converter = ">=0.3.0"
+tinyobjloader = "==2.0.0rc13"
+
+# JAX and PyTorch are not tested on Windows.
+[target.win-64.tasks]
+test = { cmd = "pytest --ignore-glob='*jax*' --ignore-glob='*pytorch*'", default-environment = "default" }
+
+[feature.pypi]
+# idyntree has wheels only for Linux.
+platforms = ["linux-64-cpu"]
+
+[feature.pypi.pypi-dependencies]
+adam-robotics = { path = ".", editable = true, extras = ["test"] }
+# The default wheels of PyTorch install several GB of CUDA libraries.
+torch = { version = "*", index = "https://download.pytorch.org/whl/cpu" }
+
+[feature.pypi.tasks]
+test = { cmd = "pytest", default-environment = "default" }
+
+[feature.py311.dependencies]
+python = "3.11.*"
+
+[feature.py312.dependencies]
+python = "3.12.*"
+
+[feature.docs]
+platforms = ["linux-64-cpu"]
+
+[feature.docs.dependencies]
+python = "3.12.*"
+
+[feature.docs.pypi-dependencies]
+adam-robotics = { path = ".", editable = true, extras = ["docs"] }
+torch = { version = "*", index = "https://download.pytorch.org/whl/cpu" }
+
+[feature.docs.tasks]
+docs = "sphinx-build -M html docs docs/_build"
+
+[feature.lint.dependencies]
+black = "*"
+
+[feature.lint.tasks]
+lint = "black --check ."
+format = "black ."

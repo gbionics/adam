@@ -5,6 +5,7 @@ on:
     branches:
       - main
   pull_request:
+  workflow_dispatch:
   schedule:
   # * is a special character in YAML so you have to quote this string
   # Execute a "nightly" build at 2 AM UTC
@@ -15,25 +16,62 @@ concurrency:
   group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
   cancel-in-progress: true
 
+permissions:
+  contents: read
+
+env:
+  PIXI_VERSION: v0.87.0
+  # The nightly build ignores pixi.lock, to test the latest version of the dependencies.
+  UPDATE_DEPENDENCIES: ${{ github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' }}
+
 jobs:
-  build:
+  lint:
     runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: prefix-dev/setup-pixi@v0.11.4
+        with:
+          pixi-version: ${{ env.PIXI_VERSION }}
+          environments: lint
+          cache-write: ${{ github.ref == 'refs/heads/main' }}
+      - run: pixi run --locked -e lint lint
+
+  docs:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: prefix-dev/setup-pixi@v0.11.4
+        with:
+          pixi-version: ${{ env.PIXI_VERSION }}
+          environments: docs
+          cache-write: ${{ github.ref == 'refs/heads/main' }}
+      - run: pixi run --locked -e docs docs
+
+  test:
+    name: test (${{ matrix.environment }}, ${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
       matrix:
-        # TODO: add 3.13 when the pin of tinyobjloader is removed: it has no wheels for it.
-        python-version: ["3.11", "3.12"]
-
+        include:
+          # The dependencies from conda-forge.
+          - { environment: default, os: ubuntu-latest }
+          - { environment: default, os: macos-latest }
+          - { environment: default, os: windows-latest }
+          # The dependencies from PyPI.
+          # TODO: add 3.13 when the pin of tinyobjloader is removed: it has no wheels for it.
+          - { environment: pypi-py311, os: ubuntu-latest }
+          - { environment: pypi-py312, os: ubuntu-latest }
     steps:
-      - uses: actions/checkout@v4
-      - name: Set up Python ${{ matrix.python-version }}
-        uses: actions/setup-python@v5
+      - uses: actions/checkout@v7
+      - uses: prefix-dev/setup-pixi@v0.11.4
         with:
-          python-version: ${{ matrix.python-version }}
-      - name: Install dependencies
-        run: |
-          python -m pip install --upgrade pip
-          pip install .[test]
+          pixi-version: ${{ env.PIXI_VERSION }}
+          environments: ${{ matrix.environment }}
+          run-install: ${{ env.UPDATE_DEPENDENCIES != 'true' }}
+          cache-write: ${{ github.ref == 'refs/heads/main' }}
+      - name: Update the dependencies
+        if: env.UPDATE_DEPENDENCIES == 'true'
+        run: pixi update -e ${{ matrix.environment }}
       - name: Test with pytest
-        run: |
-          pytest
+        run: pixi run --locked -e ${{ matrix.environment }} test
