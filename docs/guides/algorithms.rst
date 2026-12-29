@@ -44,14 +44,14 @@ Notation
      - Homogeneous transform from :math:`B` to :math:`A`, with the rotation :math:`{}^A R_B` and the position :math:`{}^A o_B` of the origin of :math:`B`
    * - :math:`{}^A X_B`
      - Motion transform from :math:`B` to :math:`A`. For the bodies, :math:`X_i = {}^i X_{p(i)}`
-   * - :math:`{}^A v_B`
-     - Velocity of :math:`B` in the coordinates of :math:`A`. It is relative to the world, unless stated otherwise: :math:`{}^A \mathrm{v}_{W,B}` in iDynTree
+   * - :math:`{}^A \mathrm{v}_{W,B}`
+     - Twist of :math:`B` with respect to :math:`W`, in the coordinates of :math:`A`. See :doc:`concepts` for its definition in each representation
    * - :math:`s, \dot{s}, \ddot{s}, \tau`
      - Joint positions, velocities, accelerations and torques
-   * - :math:`v_i, a_i, f_i`
-     - Velocity, acceleration and force of body :math:`i`, always in its own coordinates
-   * - :math:`\nu = ({}^E v_B, \dot{s})`
-     - Velocity of the system. Its derivative :math:`\dot{\nu} = ({}^E \dot{v}_B, \ddot{s})` contains the derivatives of the components of :math:`{}^E v_B`
+   * - :math:`\mathrm{v}_i, a_i, f_i`
+     - Twist, acceleration and force of body :math:`i`, always in its own coordinates: :math:`\mathrm{v}_i = {}^i \mathrm{v}_{W,i}`
+   * - :math:`\nu = ({}^E \mathrm{v}_{W,B}, \dot{s})`
+     - Velocity of the system. Its derivative :math:`\dot{\nu} = ({}^E \dot{\mathrm{v}}_{W,B}, \ddot{s})` contains the derivatives of the components of :math:`{}^E \mathrm{v}_{W,B}`
    * - :math:`S_i`
      - Motion subspace of joint :math:`i`, a constant :math:`6 \times 1` vector in the child frame
    * - :math:`I_i`
@@ -64,7 +64,7 @@ Notation
 Spatial Algebra
 ---------------
 
-Twists :math:`(v, \omega)` and wrenches :math:`(f, \mu)` have the **linear part first**. Featherstone puts the angular part first, hence the blocks of his matrices are swapped.
+Twists :math:`\mathrm{v} = (v, \omega)` and wrenches :math:`(f, \mu)` have the **linear part first**. Featherstone puts the angular part first, hence the blocks of his matrices are swapped.
 
 Twists are transformed by
 
@@ -162,13 +162,13 @@ Kinematics
 
 .. math::
 
-    {}^F v_F = {}^F X_B \, {}^B v_B + \sum_{i \in \text{path}(b)} {}^F X_i S_i \dot{s}_i
+    {}^F \mathrm{v}_{W,F} = {}^F X_B \, {}^B \mathrm{v}_{W,B} + \sum_{i \in \text{path}(b)} {}^F X_i S_i \dot{s}_i
 
 Hence, in the representation :math:`E`,
 
 .. math::
 
-    {}^E v_F = J \nu, \qquad
+    {}^E \mathrm{v}_{W,F} = J \nu, \qquad
     J = {}^E X_F \, {}^F J, \qquad
     {}^F J = \begin{bmatrix} {}^F X_B \, {}^B X_E & \cdots & {}^F X_i S_i & \cdots \end{bmatrix}
 
@@ -181,17 +181,17 @@ The columns of the joints that are not on the path are zero.
     \dot{J} &= {}^E \dot{X}_F \, {}^F J + {}^E X_F \, {}^F \dot{J} \\
     {}^F \dot{J} &= \begin{bmatrix}
         {}^F \dot{X}_B \, {}^B X_E + {}^F X_B \, {}^B \dot{X}_E & \cdots &
-        v_{F,i} \times {}^F X_i S_i & \cdots \end{bmatrix}
+        {}^F \mathrm{v}_{F,i} \times {}^F X_i S_i & \cdots \end{bmatrix}
 
-where :math:`v_{F,i}` is the velocity of body :math:`i` **relative to the frame**, in the coordinates of the frame, and :math:`{}^F \dot{X}_B = (v_{F,B} \times) \, {}^F X_B`. Walking from the frame to the base,
+where :math:`{}^F \mathrm{v}_{F,i}` is the velocity of body :math:`i` **relative to the frame**, in the coordinates of the frame, and :math:`{}^F \dot{X}_B = ({}^F \mathrm{v}_{F,B} \times) \, {}^F X_B`. Walking from the frame to the base,
 
 .. math::
 
-    v_{F,b} = 0, \qquad v_{F,p(i)} = v_{F,i} - {}^F X_i S_i \dot{s}_i
+    {}^F \mathrm{v}_{F,b} = 0, \qquad {}^F \mathrm{v}_{F,p(i)} = {}^F \mathrm{v}_{F,i} - {}^F X_i S_i \dot{s}_i
 
 .. note::
 
-    With the absolute velocity of body :math:`i` in place of the relative one, each column would miss a term :math:`-{}^F v_F \times {}^F J_k`. Their sum :math:`-{}^F v_F \times {}^F J \nu = -{}^F v_F \times {}^F v_F` is zero: the product :math:`\dot{J} \nu` would still be right, but not the matrix.
+    With the absolute velocity of body :math:`i` in place of the relative one, each column would miss a term :math:`-{}^F \mathrm{v}_{W,F} \times {}^F J_k`. Their sum :math:`-{}^F \mathrm{v}_{W,F} \times {}^F J \nu = -{}^F \mathrm{v}_{W,F} \times {}^F \mathrm{v}_{W,F}` is zero: the product :math:`\dot{J} \nu` would still be right, but not the matrix.
 
 Equations of Motion
 -------------------
@@ -217,23 +217,23 @@ Given the accelerations, it computes the forces producing them ([F]_, chapter 5)
 
 .. math::
 
-    v_0 &= {}^B X_E \, {}^E v_B = {}^B v_B \\
-    a_0 &= {}^B X_E \, ({}^E \dot{v}_B - {}^E \dot{X}_B \, v_0) - {}^B g
+    \mathrm{v}_0 &= {}^B X_E \, {}^E \mathrm{v}_{W,B} = {}^B \mathrm{v}_{W,B} \\
+    a_0 &= {}^B X_E \, ({}^E \dot{\mathrm{v}}_{W,B} - {}^E \dot{X}_B \, \mathrm{v}_0) - {}^B g
 
-The term with :math:`{}^E \dot{X}_B` comes from the derivative of :math:`{}^E v_B = {}^E X_B \, {}^B v_B`.
+The term with :math:`{}^E \dot{X}_B` comes from the derivative of :math:`{}^E \mathrm{v}_{W,B} = {}^E X_B \, {}^B \mathrm{v}_{W,B}`.
 
 **2. Outward pass**, for :math:`i = 1, \dots, n`:
 
 .. math::
 
-    v_i &= X_i v_{p(i)} + S_i \dot{s}_i \\
-    a_i &= X_i a_{p(i)} + v_i \times S_i \dot{s}_i + S_i \ddot{s}_i
+    \mathrm{v}_i &= X_i \mathrm{v}_{p(i)} + S_i \dot{s}_i \\
+    a_i &= X_i a_{p(i)} + \mathrm{v}_i \times S_i \dot{s}_i + S_i \ddot{s}_i
 
 **3. Forces on each body**, for :math:`i = 0, \dots, n`:
 
 .. math::
 
-    f_i = I_i a_i + v_i \times^* I_i v_i - f^{ext}_i
+    f_i = I_i a_i + \mathrm{v}_i \times^* I_i \mathrm{v}_i - f^{ext}_i
 
 **4. Inward pass**, for :math:`i = n, \dots, 1`:
 
@@ -329,12 +329,12 @@ Given the torques, it computes the accelerations without inverting the mass matr
 
 :math:`I^A_i` is the articulated inertia and :math:`p^A_i` the bias force.
 
-**1. Outward pass.** The velocities :math:`v_i` are the ones of the RNEA, and
+**1. Outward pass.** The velocities :math:`\mathrm{v}_i` are the ones of the RNEA, and
 
 .. math::
 
-    c_i = v_i \times S_i \dot{s}_i, \qquad I^A_i = I_i, \qquad
-    p^A_i = v_i \times^* I_i v_i - f^{ext}_i
+    c_i = \mathrm{v}_i \times S_i \dot{s}_i, \qquad I^A_i = I_i, \qquad
+    p^A_i = \mathrm{v}_i \times^* I_i \mathrm{v}_i - f^{ext}_i
 
 **2. Inward pass**, for :math:`i = n, \dots, 1`. The first line projects on the joint, the second removes the motion that the joint leaves free, the third adds the result to the parent:
 
@@ -362,7 +362,7 @@ Given the torques, it computes the accelerations without inverting the mass matr
 
 .. math::
 
-    {}^E \dot{v}_B = {}^E X_B (a_0 + {}^B g) + {}^E \dot{X}_B \, v_0
+    {}^E \dot{\mathrm{v}}_{W,B} = {}^E X_B (a_0 + {}^B g) + {}^E \dot{X}_B \, \mathrm{v}_0
 
 References
 ----------
