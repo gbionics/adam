@@ -8,7 +8,7 @@ import torch
 
 from adam.core.kindyn_base import DEFAULT_GRAVITY, KinDynBase
 from adam.model import build_model_factory
-from adam.pytorch.torch_like import SpatialMath
+from adam.pytorch.spatial_math import SpatialMath
 
 
 def default_device() -> torch.device:

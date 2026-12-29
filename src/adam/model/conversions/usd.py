@@ -20,7 +20,7 @@ from adam.model.visuals import (
     SphereVisualGeometry,
     Visual,
 )
-from adam.numpy.numpy_like import SpatialMath
+from adam.numpy.spatial_math import SpatialMath
 
 
 def _quat(rotation: Rotation) -> Gf.Quatf:

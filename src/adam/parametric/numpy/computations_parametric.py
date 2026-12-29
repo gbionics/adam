@@ -8,7 +8,7 @@ import numpy as np
 import numpy.typing as npt
 
 from adam.core.kindyn_base import DEFAULT_GRAVITY
-from adam.numpy.numpy_like import SpatialMath
+from adam.numpy.spatial_math import SpatialMath
 from adam.parametric.computations_base import KinDynParametricBase
 
 

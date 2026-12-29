@@ -340,7 +340,7 @@ def test_coriolis_term(mujoco_setup):
 
 def test_models_built_from_one_factory_do_not_share_joint_indices():
     from adam.model import Model, build_model_factory
-    from adam.numpy.numpy_like import SpatialMath
+    from adam.numpy.spatial_math import SpatialMath
 
     xml = """
     <mujoco><worldbody><body name="base"><freejoint/><geom size="0.1" mass="1"/>

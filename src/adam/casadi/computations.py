@@ -8,7 +8,7 @@ from typing import Any, Final
 
 import casadi as cs
 
-from adam.casadi.casadi_like import CasadiArray, SpatialMath
+from adam.casadi.spatial_math import CasadiArray, SpatialMath
 from adam.core.kindyn_base import DEFAULT_GRAVITY, KinDynBase
 from adam.model import ModelFactory, build_model_factory
 

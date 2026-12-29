@@ -4,7 +4,7 @@ import pytest
 from conftest import RobotCfg, State
 
 from adam.casadi import KinDynComputations
-from adam.casadi.casadi_like import SpatialMath
+from adam.casadi.spatial_math import SpatialMath
 from adam.core.array_ops import to_numpy
 
 

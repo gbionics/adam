@@ -9,7 +9,7 @@ import torch
 from adam.core.kindyn_base import DEFAULT_GRAVITY
 from adam.parametric.computations_base import KinDynParametricBase
 from adam.pytorch.computations import default_device
-from adam.pytorch.torch_like import SpatialMath
+from adam.pytorch.spatial_math import SpatialMath
 
 
 class KinDynComputationsParametric(KinDynParametricBase[torch.Tensor]):

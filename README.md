@@ -337,7 +337,7 @@ com = kinDyn.CoM_position(w_H_b, q)
 
 ```python
 from adam.model import Model, build_model_factory
-from adam.numpy.numpy_like import SpatialMath
+from adam.numpy import SpatialMath
 
 model_path = "robot.urdf"
 joints_name_list = ["joint_1", "joint_2"]

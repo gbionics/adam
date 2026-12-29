@@ -6,7 +6,7 @@ import idyntree.bindings as idyntree
 import urdf_usd_converter
 from adam.model import Model, build_model_factory
 from adam.numpy import KinDynComputations
-from adam.numpy.numpy_like import SpatialMath
+from adam.numpy.spatial_math import SpatialMath
 
 
 @pytest.fixture(scope="module")

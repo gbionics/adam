@@ -6,7 +6,7 @@ from typing import Any
 
 import casadi as cs
 
-from adam.casadi.casadi_like import SpatialMath
+from adam.casadi.spatial_math import SpatialMath
 from adam.casadi.computations import CasadiKinDynBase
 from adam.core.kindyn_base import DEFAULT_GRAVITY
 from adam.parametric.computations_base import warn_unused_root_link

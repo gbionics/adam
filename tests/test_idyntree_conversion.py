@@ -252,7 +252,7 @@ def test_to_idyntree_solid_shape_preserves_material_color():
     from adam.model.abc_factories import Pose
     from adam.model.conversions.idyntree import to_idyntree_solid_shape
     from adam.model.visuals import BoxVisualGeometry, Visual, VisualMaterial
-    from adam.numpy.numpy_like import SpatialMath
+    from adam.numpy.spatial_math import SpatialMath
 
     math = SpatialMath()
     visual = Visual(

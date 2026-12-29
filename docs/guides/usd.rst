@@ -65,7 +65,7 @@ Build an adam model and export with ``model.to_usd()``:
 .. code-block:: python
 
     from adam.model import Model, build_model_factory
-    from adam.numpy.numpy_like import SpatialMath
+    from adam.numpy import SpatialMath
 
     urdf_path = "robot.urdf"
     joints_name_list = ["joint_1", "joint_2"]

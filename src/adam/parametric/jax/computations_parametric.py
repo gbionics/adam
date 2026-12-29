@@ -8,7 +8,7 @@ import jax
 import jax.numpy as jnp
 
 from adam.core.kindyn_base import DEFAULT_GRAVITY
-from adam.jax.jax_like import SpatialMath
+from adam.jax.spatial_math import SpatialMath
 from adam.parametric.computations_base import KinDynParametricBase
 
 

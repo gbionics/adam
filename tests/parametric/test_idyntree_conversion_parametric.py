@@ -5,7 +5,7 @@ from conftest import RobotCfg, State, compute_idyntree_values
 
 from adam.model import Model
 from adam.model.conversions.idyntree import to_idyntree_model
-from adam.numpy.numpy_like import SpatialMath
+from adam.numpy.spatial_math import SpatialMath
 from adam.parametric.casadi import KinDynComputationsParametric
 from adam.parametric.model.parametric_factories.parametric_model import (
     URDFParametricModelFactory,
