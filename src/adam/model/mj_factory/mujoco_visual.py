@@ -8,7 +8,6 @@ from scipy.spatial.transform import Rotation
 
 from adam.core.spatial_math import SpatialMath
 from adam.model.abc_factories import Pose
-from adam.model.std_factories.std_model import urdf_pose
 from adam.model.visuals import (
     BoxVisualGeometry,
     CylinderVisualGeometry,
@@ -79,11 +78,11 @@ def body_visuals(
         is_duplicate = collides[geom.id] and _shape_and_pose(geom) in visual_shapes
         if geometry is None or is_duplicate:
             continue
-        pose = urdf_pose(geom.pos, Rotation.from_quat(geom.quat, scalar_first=True))
+        rotation = Rotation.from_quat(geom.quat, scalar_first=True)
         visuals.append(
             Visual(
                 name=geom.name or f"geom_{geom.id}",
-                origin=Pose.build(pose.xyz, pose.rpy, math),
+                origin=Pose.from_rotation(geom.pos, rotation, math),
                 geometry=geometry,
                 material=VisualMaterial(_rgba(mj_model, geom)),
             )

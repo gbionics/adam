@@ -10,7 +10,6 @@ from scipy.spatial.transform import Rotation
 
 from adam.core.spatial_math import SpatialMath
 from adam.model.abc_factories import Pose
-from adam.model.std_factories.std_model import urdf_pose
 from adam.model.visuals import (
     BoxVisualGeometry,
     CylinderVisualGeometry,
@@ -119,12 +118,10 @@ class USDVisualBuilder:
         if geometry is None:
             return None
         geometry, geometry_rotation = geometry
-        pose = urdf_pose(
-            transform[:3, 3], Rotation.from_matrix(rotation) * geometry_rotation
-        )
+        rotation = Rotation.from_matrix(rotation) * geometry_rotation
         return Visual(
             name=prim.GetName(),
-            origin=Pose.build(pose.xyz, pose.rpy, self._math),
+            origin=Pose.from_rotation(transform[:3, 3], rotation, self._math),
             geometry=geometry,
             material=_material(prim),
         )

@@ -9,7 +9,7 @@ import urdf_parser_py.urdf as urdf
 from scipy.spatial.transform import Rotation
 
 from adam.core.spatial_math import SpatialMath
-from adam.model.abc_factories import Joint, Link, ModelFactory
+from adam.model.abc_factories import Joint, Link, ModelFactory, rotation_to_rpy
 from adam.model.std_factories.std_joint import StdJoint
 from adam.model.std_factories.std_link import StdLink
 from adam.model.std_factories.urdf_visual import normalize_urdf_visual
@@ -107,7 +107,4 @@ def _resolve_materials(robot: urdf.URDF) -> None:
 
 def urdf_pose(xyz: np.ndarray, rotation: Rotation) -> urdf.Pose:
     """URDF pose from a position and a rotation."""
-    with warnings.catch_warnings():
-        # In gimbal lock scipy picks one of the equivalent solutions: any is fine.
-        warnings.filterwarnings("ignore", message="Gimbal lock detected")
-        return urdf.Pose(xyz=xyz, rpy=rotation.as_euler("xyz"))
+    return urdf.Pose(xyz=xyz, rpy=rotation_to_rpy(rotation))

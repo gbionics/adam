@@ -3,14 +3,25 @@ from __future__ import annotations
 import abc
 import copy
 import dataclasses
+import warnings
 from typing import TYPE_CHECKING
 
+import numpy as np
 import numpy.typing as npt
+from scipy.spatial.transform import Rotation
 
 from adam.core.spatial_math import SpatialMath
 
 if TYPE_CHECKING:
     from adam.model.visuals import Visual
+
+
+def rotation_to_rpy(rotation: Rotation) -> np.ndarray:
+    """Roll-pitch-yaw angles of a rotation."""
+    with warnings.catch_warnings():
+        # In gimbal lock scipy picks one of the equivalent solutions: any is fine.
+        warnings.filterwarnings("ignore", message="Gimbal lock detected")
+        return rotation.as_euler("xyz")
 
 
 @dataclasses.dataclass(frozen=True, slots=True)
@@ -23,6 +34,12 @@ class Pose:
     @staticmethod
     def build(xyz: npt.ArrayLike, rpy: npt.ArrayLike, math: SpatialMath) -> Pose:
         return Pose(math.asarray(xyz), math.asarray(rpy))
+
+    @staticmethod
+    def from_rotation(
+        xyz: npt.ArrayLike, rotation: Rotation, math: SpatialMath
+    ) -> Pose:
+        return Pose.build(xyz, rotation_to_rpy(rotation), math)
 
     @staticmethod
     def zero(math: SpatialMath) -> Pose:
