@@ -35,25 +35,29 @@ Notation
    :widths: 25 75
 
    * - :math:`W, B, F`
-     - World, base, and target frame
-   * - :math:`C`
-     - Frame in which the velocities are expressed, given by the velocity representation
+     - World, base, and target frame. The world is the inertial frame
+   * - :math:`E`
+     - Frame in which the velocities are expressed, given by the velocity representation. For a frame :math:`L` it is :math:`L` (body-fixed), :math:`W[L]` (mixed: origin of :math:`L`, orientation of :math:`W`) or :math:`W` (inertial-fixed)
    * - :math:`p(i)`
      - Parent of body :math:`i`. Body 0 is the base, and :math:`p(i) < i`
    * - :math:`{}^A H_B`
-     - Homogeneous transform from :math:`B` to :math:`A`, with rotation :math:`R` and translation :math:`p`
+     - Homogeneous transform from :math:`B` to :math:`A`, with the rotation :math:`{}^A R_B` and the position :math:`{}^A o_B` of the origin of :math:`B`
    * - :math:`{}^A X_B`
      - Motion transform from :math:`B` to :math:`A`. For the bodies, :math:`X_i = {}^i X_{p(i)}`
+   * - :math:`{}^A v_B`
+     - Velocity of :math:`B` in the coordinates of :math:`A`. It is relative to the world, unless stated otherwise: :math:`{}^A \mathrm{v}_{W,B}` in iDynTree
    * - :math:`s, \dot{s}, \ddot{s}, \tau`
      - Joint positions, velocities, accelerations and torques
    * - :math:`\nu = (v_B, \dot{s})`
-     - Velocity of the system, with :math:`v_B` in the frame :math:`C`
+     - Velocity of the system, with :math:`v_B` in the frame :math:`E`
    * - :math:`S_i`
      - Motion subspace of joint :math:`i`, a constant :math:`6 \times 1` vector in the child frame
    * - :math:`I_i`
      - Spatial inertia of body :math:`i`
    * - :math:`x^\wedge`
      - Skew-symmetric matrix of a 3-vector: :math:`x^\wedge y = x \times y`
+   * - :math:`\mathrm{v}^\wedge`
+     - :math:`4 \times 4` matrix of a twist: :math:`\begin{bmatrix} \omega^\wedge & v \\ 0 & 0 \end{bmatrix}`
 
 Spatial Algebra
 ---------------
@@ -64,15 +68,17 @@ Twists are transformed by
 
 .. math::
 
-    {}^A X_B = \begin{bmatrix} R & p^\wedge R \\ 0 & R \end{bmatrix}, \qquad
+    {}^A X_B = \begin{bmatrix} R & o^\wedge R \\ 0 & R \end{bmatrix}, \qquad
     {}^B X_A = {}^A X_B^{-1}
-        = \begin{bmatrix} R^\top & -R^\top p^\wedge \\ 0 & R^\top \end{bmatrix}
+        = \begin{bmatrix} R^\top & -R^\top o^\wedge \\ 0 & R^\top \end{bmatrix}
 
-and wrenches by the transpose of the opposite transform, since the power does not depend on the frame:
+with :math:`R = {}^A R_B` and :math:`o = {}^A o_B`, and wrenches by the transpose of the opposite transform, since the power does not depend on the frame:
 
 .. math::
 
     {}^A f = {}^B X_A^\top \, {}^B f
+
+This matrix is the one that iDynTree calls :math:`{}_A X^B`.
 
 The cross products of a twist with another twist and with a wrench are
 
@@ -92,14 +98,14 @@ The spatial inertia of a link with mass :math:`m`, center of mass :math:`c` and 
 
     I = \begin{bmatrix} m 1_3 & -m c^\wedge \\ m c^\wedge & I_c - m c^\wedge c^\wedge \end{bmatrix}
 
-**Representations.** The algorithms run in body coordinates. Only the base and the target frame are converted to the representation :math:`C`, with the transform :math:`{}^C X_L` of a frame :math:`L` with pose :math:`{}^W H_L = (R, p)`:
+**Representations.** The algorithms run in body coordinates. Only the base and the target frame are converted to the representation :math:`E`, with the transform :math:`{}^E X_L` of a frame :math:`L` with pose :math:`{}^W H_L = (R, o)`:
 
 .. list-table::
    :header-rows: 1
 
    * - Representation
-     - :math:`{}^C X_L`
-     - :math:`{}^C \dot{X}_L`
+     - :math:`{}^E X_L`
+     - :math:`{}^E \dot{X}_L`
    * - Body-fixed
      - :math:`1_6`
      - :math:`0`
@@ -107,8 +113,8 @@ The spatial inertia of a link with mass :math:`m`, center of mass :math:`c` and 
      - :math:`\begin{bmatrix} R & 0 \\ 0 & R \end{bmatrix}`
      - :math:`\begin{bmatrix} \omega^\wedge R & 0 \\ 0 & \omega^\wedge R \end{bmatrix}`
    * - Inertial-fixed
-     - :math:`\begin{bmatrix} R & p^\wedge R \\ 0 & R \end{bmatrix}`
-     - :math:`\begin{bmatrix} \omega^\wedge & v^\wedge \\ 0 & \omega^\wedge \end{bmatrix} {}^C X_L`
+     - :math:`\begin{bmatrix} R & o^\wedge R \\ 0 & R \end{bmatrix}`
+     - :math:`\begin{bmatrix} \omega^\wedge & v^\wedge \\ 0 & \omega^\wedge \end{bmatrix} {}^E X_L`
 
 where :math:`(v, \omega)` is the twist of :math:`L` in the same representation.
 
@@ -119,10 +125,10 @@ Model
 
 .. math::
 
-    {}^{p(i)} H_i(s) = H_0 \, e^{\hat{S} s}, \qquad
+    {}^{p(i)} H_i(s) = H_0 \, e^{S^\wedge s}, \qquad
     X_i(s) = e^{-(S \times) s} \, X(H_0)^{-1}
 
-:math:`\hat{S}` and :math:`S \times` are the :math:`4 \times 4` and :math:`6 \times 6` matrices of the twist. Both exponentials have a closed form. With :math:`A` the matrix multiplying :math:`s` in the exponent,
+:math:`S^\wedge` and :math:`S \times` are the :math:`4 \times 4` and :math:`6 \times 6` matrices of the twist. Both exponentials have a closed form. With :math:`A` the matrix multiplying :math:`s` in the exponent,
 
 .. math::
 
@@ -139,7 +145,7 @@ Model
 
 .. math::
 
-    H(s)^{-1} = H_0^{-1} \, e^{\hat{S}' s}, \qquad S' = -X(H_0) S
+    H(s)^{-1} = H_0^{-1} \, e^{S'^\wedge s}, \qquad S' = -X(H_0) S
 
 Kinematics
 ----------
@@ -156,13 +162,13 @@ Kinematics
 
     {}^F v_F = {}^F X_B \, {}^B v_B + \sum_{i \in \text{path}(b)} {}^F X_i S_i \dot{s}_i
 
-Hence, in the representation :math:`C`,
+Hence, in the representation :math:`E`,
 
 .. math::
 
-    {}^C v_F = J \nu, \qquad
-    J = {}^C X_F \, {}^F J, \qquad
-    {}^F J = \begin{bmatrix} {}^F X_B \, {}^B X_C & \cdots & {}^F X_i S_i & \cdots \end{bmatrix}
+    {}^E v_F = J \nu, \qquad
+    J = {}^E X_F \, {}^F J, \qquad
+    {}^F J = \begin{bmatrix} {}^F X_B \, {}^B X_E & \cdots & {}^F X_i S_i & \cdots \end{bmatrix}
 
 The columns of the joints that are not on the path are zero.
 
@@ -170,9 +176,9 @@ The columns of the joints that are not on the path are zero.
 
 .. math::
 
-    \dot{J} &= {}^C \dot{X}_F \, {}^F J + {}^C X_F \, {}^F \dot{J} \\
+    \dot{J} &= {}^E \dot{X}_F \, {}^F J + {}^E X_F \, {}^F \dot{J} \\
     {}^F \dot{J} &= \begin{bmatrix}
-        {}^F \dot{X}_B \, {}^B X_C + {}^F X_B \, {}^B \dot{X}_C & \cdots &
+        {}^F \dot{X}_B \, {}^B X_E + {}^F X_B \, {}^B \dot{X}_E & \cdots &
         v_{F,i} \times {}^F X_i S_i & \cdots \end{bmatrix}
 
 where :math:`v_{F,i}` is the velocity of body :math:`i` **relative to the frame**, in the coordinates of the frame, and :math:`{}^F \dot{X}_B = (v_{F,B} \times) \, {}^F X_B`. Walking from the frame to the base,
@@ -198,7 +204,7 @@ The algorithms below receive the external wrenches in body coordinates:
 
 .. math::
 
-    f^{ext}_i = \sum_{k \in \text{body } i} {}^{C_k} X_i^\top f_k
+    f^{ext}_i = \sum_{k \in \text{body } i} {}^{E_k} X_i^\top f_k
 
 Inverse Dynamics: RNEA
 ----------------------
@@ -209,8 +215,8 @@ Given the accelerations, it computes the forces producing them ([F]_, chapter 5)
 
 .. math::
 
-    v_0 = {}^B X_C \, v_B, \qquad
-    a_0 = {}^B X_C \, (\dot{v}_B - {}^C \dot{X}_B \, v_0) - {}^B g
+    v_0 = {}^B X_E \, v_B, \qquad
+    a_0 = {}^B X_E \, (\dot{v}_B - {}^E \dot{X}_B \, v_0) - {}^B g
 
 **2. Outward pass**, for :math:`i = 1, \dots, n`:
 
@@ -232,7 +238,7 @@ Given the accelerations, it computes the forces producing them ([F]_, chapter 5)
     \tau_i &= S_i^\top f_i \\
     f_{p(i)} &\mathrel{+}= X_i^\top f_i
 
-**5. Force on the base:** :math:`f_B = {}^B X_C^\top f_0`, which is zero if the motion is feasible without other wrenches.
+**5. Force on the base:** :math:`f_B = {}^B X_E^\top f_0`, which is zero if the motion is feasible without other wrenches.
 
 The other terms of the equations of motion are special cases:
 
@@ -267,7 +273,7 @@ The kinetic energy is :math:`\frac{1}{2} \nu^\top M \nu`. The joint :math:`i` mo
 
     I^c_{p(i)} \mathrel{+}= X_i^\top I^c_i X_i
 
-**2. Blocks of the matrix**, for :math:`i = 0, \dots, n`. The base is a joint with six degrees of freedom and :math:`S_0 = {}^B X_C`:
+**2. Blocks of the matrix**, for :math:`i = 0, \dots, n`. The base is a joint with six degrees of freedom and :math:`S_0 = {}^B X_E`:
 
 .. math::
 
@@ -289,7 +295,7 @@ The composite inertias also give the momentum about the origin of the base, in b
 .. math::
 
     h_B = P \nu, \qquad
-    P = \begin{bmatrix} I^c_0 \, {}^B X_C & \cdots & {}^i X_B^\top I^c_i S_i & \cdots \end{bmatrix}
+    P = \begin{bmatrix} I^c_0 \, {}^B X_E & \cdots & {}^i X_B^\top I^c_i S_i & \cdots \end{bmatrix}
 
 :math:`I^c_0` is the inertia of the whole robot, whose blocks contain its mass :math:`m` and the center of mass :math:`c` in base coordinates. Moving the momentum to the center of mass gives the centroidal momentum matrix [O]_
 
@@ -299,14 +305,14 @@ The composite inertias also give the momentum about the origin of the base, in b
     J_{cm} = \begin{bmatrix} \bar{R} & 0 \\ 0 & \bar{R} \end{bmatrix}
         \begin{bmatrix} 1_3 & 0 \\ -c^\wedge & 1_3 \end{bmatrix} P
 
-with :math:`\bar{R} = {}^W R_B`, or the identity in the body-fixed representation. The linear momentum is :math:`m \dot{p}_G`, thus the Jacobian of the center of mass comes from the linear rows of :math:`P`:
+with :math:`\bar{R} = {}^W R_B`, or the identity in the body-fixed representation. The linear momentum is :math:`m {}^W \dot{o}_G`, thus the Jacobian of the center of mass comes from the linear rows of :math:`P`:
 
 .. math::
 
-    p_G = \frac{1}{m} \sum_l m_l \, {}^W H_l \begin{bmatrix} c_l \\ 1 \end{bmatrix}, \qquad
-    \dot{p}_G = J_G \nu, \qquad J_G = \frac{1}{m} \, {}^W R_B \, P_{lin}
+    {}^W o_G = \frac{1}{m} \sum_l m_l \, {}^W H_l \begin{bmatrix} c_l \\ 1 \end{bmatrix}, \qquad
+    {}^W \dot{o}_G = J_G \nu, \qquad J_G = \frac{1}{m} \, {}^W R_B \, P_{lin}
 
-:math:`\dot{p}_G` is always in world coordinates.
+The velocity of the center of mass is always in world coordinates.
 
 Forward Dynamics: ABA
 ---------------------
@@ -352,7 +358,7 @@ Given the torques, it computes the accelerations without inverting the mass matr
 
 .. math::
 
-    \dot{v}_B = {}^C X_B (a_0 + {}^B g) + {}^C \dot{X}_B \, v_0
+    \dot{v}_B = {}^E X_B (a_0 + {}^B g) + {}^E \dot{X}_B \, v_0
 
 References
 ----------
@@ -361,4 +367,4 @@ References
 .. [O] \D. E. Orin, A. Goswami, S.-H. Lee, *Centroidal dynamics of a humanoid robot*, Autonomous Robots, 2013. `DOI <https://doi.org/10.1007/s10514-013-9341-4>`__
 .. [L] \G. L'Erario, *Optimization and Control Methods for Jet Powered Aerial Humanoid Robotics*, PhD thesis, University of Manchester, 2023, section 1.2. `PDF <https://pure.manchester.ac.uk/ws/portalfiles/portal/356236474/FULL_TEXT.PDF>`__
 
-The notation follows S. Traversaro, *Modelling, Estimation and Identification of Humanoid Robots Dynamics*, PhD thesis, 2017. `PDF <https://traversaro.github.io/traversaro-phd-thesis/traversaro-phd-thesis.pdf>`__
+The conventions are the ones of the `iDynTree theory <https://github.com/gbionics/idyntree/blob/master/doc/theory.md>`_ and of S. Traversaro, *Modelling, Estimation and Identification of Humanoid Robots Dynamics*, PhD thesis, 2017 (`PDF <https://traversaro.github.io/traversaro-phd-thesis/traversaro-phd-thesis.pdf>`__). The symbols of the recursions, such as :math:`S_i`, :math:`p(i)` and :math:`p^A_i`, are the ones of Featherstone.

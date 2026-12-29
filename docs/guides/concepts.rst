@@ -38,8 +38,8 @@ where:
 Velocity Representations
 ------------------------
 
-There are three 6D velocity representations for the floating base (check also useful `iDynTree theory <https://github.com/robotology/idyntree/blob/master/doc/theory.md>`_).
-Let :math:`A` denote the world (inertial) frame and :math:`B` denote the base frame. The 6D velocity is stacked as :math:`\begin{bmatrix} v \\ \omega \end{bmatrix}` with linear velocity first.
+There are three 6D velocity representations for the floating base (check also useful `iDynTree theory <https://github.com/gbionics/idyntree/blob/master/doc/theory.md>`_).
+Let :math:`W` denote the world (inertial) frame and :math:`B` denote the base frame. The 6D velocity is stacked as :math:`\begin{bmatrix} v \\ \omega \end{bmatrix}` with linear velocity first.
 
 **Mixed (Default)**
 
@@ -47,9 +47,9 @@ Expressed as ``Representations.MIXED_REPRESENTATION`` (default in adam and iDynT
 
 .. math::
 
-    {}^{A[B]}\mathrm{v}_{A,B} = \begin{bmatrix} {}^{A}\dot{o}_{B} \\ {}^{A}\omega_{A,B} \end{bmatrix} = \begin{bmatrix} {}^{A}\dot{o}_{B} \\ (\dot{{}^{A}R_{B}} {}^{A}R_{B}^{\top})^{\vee} \end{bmatrix}
+    {}^{W[B]}\mathrm{v}_{W,B} = \begin{bmatrix} {}^{W}\dot{o}_{B} \\ {}^{W}\omega_{W,B} \end{bmatrix} = \begin{bmatrix} {}^{W}\dot{o}_{B} \\ (\dot{{}^{W}R_{B}} {}^{W}R_{B}^{\top})^{\vee} \end{bmatrix}
 
-Linear velocity is the time derivative of the base origin position (expressed in world frame :math:`A`), and angular velocity is expressed in the **world frame**.
+Linear velocity is the time derivative of the base origin position (expressed in world frame :math:`W`), and angular velocity is expressed in the **world frame**.
 This hybrid representation is commonly used in humanoid robotics and is the default in adam.
 
 
@@ -59,7 +59,7 @@ Expressed as ``Representations.BODY_FIXED_REPRESENTATION``:
 
 .. math::
 
-    {}^{B}\mathrm{v}_{A,B} = \begin{bmatrix} {}^{B}v_{B} \\ {}^{B}\omega_{A,B} \end{bmatrix} = \begin{bmatrix} {}^{B}R_{A} {}^{A}\dot{o}_{B} \\ ({}^{A}R_{B}^{\top} \dot{{}^{A}R_{B}})^{\vee} \end{bmatrix}
+    {}^{B}\mathrm{v}_{W,B} = \begin{bmatrix} {}^{B}v_{B} \\ {}^{B}\omega_{W,B} \end{bmatrix} = \begin{bmatrix} {}^{B}R_{W} {}^{W}\dot{o}_{B} \\ ({}^{W}R_{B}^{\top} \dot{{}^{W}R_{B}})^{\vee} \end{bmatrix}
 
 Both linear and angular velocities are expressed in the **base frame** coordinates.
 This is the "body-fixed" frame representation.
@@ -70,7 +70,7 @@ Expressed as ``Representations.INERTIAL_FIXED_REPRESENTATION``:
 
 .. math::
 
-    {}^{A}\mathrm{v}_{A,B} = \begin{bmatrix} {}^{A}v_{B} \\ {}^{A}\omega_{A,B} \end{bmatrix} = \begin{bmatrix} {}^{A}\dot{o}_{B} - \dot{{}^{A}R_{B}} {}^{A}R_{B}^{\top} {}^{A}o_{B} \\ (\dot{{}^{A}R_{B}} {}^{A}R_{B}^{\top})^{\vee} \end{bmatrix}
+    {}^{W}\mathrm{v}_{W,B} = \begin{bmatrix} {}^{W}v_{B} \\ {}^{W}\omega_{W,B} \end{bmatrix} = \begin{bmatrix} {}^{W}\dot{o}_{B} - \dot{{}^{W}R_{B}} {}^{W}R_{B}^{\top} {}^{W}o_{B} \\ (\dot{{}^{W}R_{B}} {}^{W}R_{B}^{\top})^{\vee} \end{bmatrix}
 
 Linear velocity is expressed in the **world frame**, angular velocity in the **world frame**.
 This is the "inertial-fixed" frame representation.
@@ -95,7 +95,7 @@ The representation affects:
 - **Centroidal momentum calculations** – Momentum definitions differ by representation
 - **Any velocity-dependent quantities** – Coriolis forces, bias forces, etc.
 
-See the `iDynTree theory documentation <https://github.com/robotology/idyntree/blob/master/doc/theory.md>`_ for mathematical details on 6D velocity representations.
+See the `iDynTree theory documentation <https://github.com/gbionics/idyntree/blob/master/doc/theory.md>`_ for mathematical details on 6D velocity representations.
 
 State Format
 ^^^^^^^^^^^^
