@@ -353,7 +353,8 @@ class RBDAlgorithms(Generic[ArrayT]):
         S += [body.joint.motion_subspace() for body in bodies[1:]]
         position = [0] + [body.joint.idx + 1 for body in bodies[1:]]
         sizes = [6] + [1] * self.NDoF
-        M = [[math.zeros(rows, cols) for cols in sizes] for rows in sizes]
+        zeros = {(m, n): math.zeros(m, n) for m in (1, 6) for n in (1, 6)}
+        M = [[zeros[rows, cols] for cols in sizes] for rows in sizes]
         for i in range(len(bodies)):
             F = inertias[i] @ S[i]
             M[position[i]][position[i]] = math.mT(S[i]) @ F
@@ -725,7 +726,7 @@ class RBDAlgorithms(Generic[ArrayT]):
             bias[parent] = bias[parent] + math.mxv(math.mT(X[i]), p_a)
 
         # Outward pass: accelerations.
-        a = [math.solve(inertia[0], -bias[0])]
+        a = [math.solve_spd(inertia[0], -bias[0])]
         q_ddot = [math.zeros(1)] * self.NDoF
         for i, body in enumerate(bodies[1:], start=1):
             a_i = math.mxv(X[i], a[body.parent]) + c[i]

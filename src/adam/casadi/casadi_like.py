@@ -58,9 +58,6 @@ class SpatialMath(_SpatialMath[cs.ArrayInterface]):
     def mT(self, x: cs.ArrayInterface) -> cs.ArrayInterface:
         return x.T
 
-    def solve(self, a: cs.ArrayInterface, b: cs.ArrayInterface) -> cs.ArrayInterface:
-        return np.linalg.solve(a, b)
-
     def mxv(self, m: cs.ArrayInterface, v: cs.ArrayInterface) -> cs.ArrayInterface:
         return m @ v
 

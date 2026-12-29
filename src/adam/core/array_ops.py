@@ -78,9 +78,26 @@ class ArrayOps(Generic[ArrayT]):
         """Matrix transpose."""
         return x.mT
 
-    def solve(self, a: ArrayT, b: ArrayT) -> ArrayT:
-        """Solve ``a @ x = b`` for a vector ``b``."""
-        return self.xp.linalg.solve(a, b[..., None])[..., 0]
+    def solve_spd(self, a: ArrayT, b: ArrayT) -> ArrayT:
+        """Solve ``a @ x = b`` for a vector ``b`` and a symmetric positive definite ``a``.
+
+        Gauss-Jordan elimination, that does not need pivoting for these matrices. Unlike the
+        solvers of the backends it does not check ``a``, which would prevent PyTorch from
+        recording CUDA graphs.
+        """
+        x = self.column(b)
+        n = a.shape[-1]
+        eye = self.eye(n)
+        for i in range(n):
+            # The columns before i are already the ones of the identity, and are dropped.
+            row, others = slice(i, i + 1), slice(1, None)
+            pivot = self.submatrix(a, row, slice(0, 1))
+            column = self.submatrix(a, slice(None), slice(0, 1))
+            gain = (column - self.submatrix(eye, slice(None), row)) / pivot
+            x = x - gain @ self.submatrix(x, row, slice(None))
+            a = self.submatrix(a, slice(None), others)
+            a = a - gain @ self.submatrix(a, row, slice(None))
+        return self.submatrix(x, slice(None), 0)
 
     def mxv(self, m: ArrayT, v: ArrayT) -> ArrayT:
         """Matrix-vector product."""
