@@ -14,7 +14,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        python-version: ["3.11", "3.13"]
+        # TODO: add 3.13 when the pin of tinyobjloader is removed: it has no wheels for it.
+        python-version: ["3.11", "3.12"]
 
     steps:
       - uses: actions/checkout@v4
