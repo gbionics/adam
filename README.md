@@ -472,7 +472,7 @@ The rotation of a target can have its own weight (`rotation_weight`) and error m
 
 ## 📖 Documentation
 
-See the [full documentation](https://adam-robotics.readthedocs.io/en/latest/) for detailed API reference, more examples, and theory.
+See the [full documentation](https://adam-docs.readthedocs.io/en/latest/) for detailed API reference, more examples, and theory.
 
 ## 🧪 Testing
 

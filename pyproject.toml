@@ -65,7 +65,7 @@ conversion = ["idyntree"]
 all = ["jax", "jaxlib", "casadi>=3.8.2", "torch", "viser"]
 
 [project.urls]
-"Documentation" = "https://adam-robotics.readthedocs.io/en/latest/"
+"Documentation" = "https://adam-docs.readthedocs.io/en/latest/"
 "Source" = "https://github.com/ami-iit/adam"
 
 [project.scripts]
