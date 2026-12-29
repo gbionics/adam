@@ -38,5 +38,6 @@ python:
       path: .
       extra_requirements:
         - all
+        - usd
 
 formats: all
