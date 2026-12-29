@@ -2,11 +2,18 @@ name: adam-tests
 
 on:
   push:
+    branches:
+      - main
   pull_request:
   schedule:
   # * is a special character in YAML so you have to quote this string
   # Execute a "nightly" build at 2 AM UTC
   - cron:  '0 2 * * *'
+
+# A new push to a pull request stops the tests of its previous commits.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: true
 
 jobs:
   build:
