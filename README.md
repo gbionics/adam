@@ -479,9 +479,17 @@ See the [full documentation](https://adam-docs.readthedocs.io/en/latest/) for de
 Run tests to verify installation:
 
 ```bash
+pixi run test
+```
+
+This uses [pixi](https://pixi.sh) to install the dependencies. With pip:
+
+```bash
 pip install .[test]  # Install test dependencies
 pytest tests/
 ```
+
+See the [installation guide](https://adam-docs.readthedocs.io/en/latest/installation.html) for the other development environments.
 
 See `tests/` folder for comprehensive examples across all backends.
 

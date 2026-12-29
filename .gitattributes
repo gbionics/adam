@@ -1,0 +1,2 @@
+# Merge the lock file by running "pixi lock", not by hand.
+pixi.lock merge=binary linguist-language=YAML linguist-generated=true

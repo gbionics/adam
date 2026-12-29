@@ -109,11 +109,18 @@ def get_robot_model_path(robot_name: str) -> str:
         if not os.path.exists(model_path):
             url = "https://raw.githubusercontent.com/icub-tech-iit/ergocub-gazebo-simulations/2a9f2d3849610c5731f925ced54b56a3333d8b0b/models/stickBot/model.urdf"
             response = requests.get(url)
+            response.raise_for_status()
             with open(model_path, "wb") as file:
                 file.write(response.content)
     else:
         model_path = str(icub_models.get_model_file(robot_name))
     return model_path
+
+
+def pytest_configure(config):
+    # Download the model before pytest-xdist starts its workers, which would otherwise
+    # read the file while another one is writing it.
+    get_robot_model_path("StickBot")
 
 
 TEST_CONFIGURATIONS = list(product(VELOCITY_REPRESENTATIONS, ROBOTS, ROOT_LINKS))
